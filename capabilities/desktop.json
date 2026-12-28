@@ -1,0 +1,13 @@
+{
+  "identifier": "desktop",
+  "description": "Local file selection for the FerrumDrive window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}

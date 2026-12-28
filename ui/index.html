@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>FerrumDrive</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="library.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="brand"><span class="sigil" aria-hidden="true"></span><div><strong>FerrumDrive</strong><small>Personal cloud</small></div></div>
+    <nav aria-label="FerrumDrive">
+      <span class="nav-label">LIBRARY</span>
+      <button class="nav here" data-page="vault" data-icon="home" aria-current="page">Home</button>
+      <button class="nav" data-page="library" data-icon="library">All files</button>
+      <button class="nav" data-page="transfers" data-icon="transfer">Transfers <span id="transfer-badge" hidden></span></button>
+      <span class="nav-label second">WORKSPACE</span>
+      <button class="nav" data-page="connection" data-icon="send">Telegram</button>
+      <button class="nav" data-page="settings" data-icon="drive">Drive settings</button>
+      <button class="nav" data-page="recovery" data-icon="shield">Recovery</button>
+    </nav>
+    <div class="rail-bottom">
+      <div class="rail-drive"><div><span id="drive-letter">T:</span><strong id="drive-state">Unmounted</strong></div>
+        <p id="drive-detail">Connect Telegram to mount.</p>
+        <button id="mount" data-action>Mount drive</button><button id="explorer" data-action hidden>Open Explorer</button><button id="unmount" data-action hidden>Unmount</button>
+      </div>
+      <div class="rail-foot"><span id="rail-dot" class="dot"></span><span id="rail-status">Offline</span></div>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="search-wrap"><span data-icon="search" aria-hidden="true"></span><input type="search" id="vault-search" aria-label="Search your vault" placeholder="Search your vault"><kbd>/</kbd></div>
+      <button id="upload" class="primary" data-action data-icon="upload">Upload files</button>
+    </header>
+    <div class="main-inner">
+      <section id="vault" class="page">
+        <div class="heading home-heading"><h1>Home</h1><span id="home-count" class="subtle"></span></div>
+        <div id="feature-layout" class="feature-layout">
+          <article id="featured" class="feature"></article>
+          <aside id="feature-aside" class="feature-aside" aria-label="Library shortcuts"></aside>
+        </div>
+        <button id="drop-zone" class="drop-zone" type="button" data-action><span class="drop-icon" data-icon="upload"></span><span><strong>Drop files here to upload</strong><small>Or click to browse your computer</small></span><span class="drop-link" aria-hidden="true">Choose files <span data-icon="arrow"></span></span></button>
+        <div id="shelves"></div>
+      </section>
+      <section id="library" class="page" hidden>
+        <header class="heading"><div><h1 id="library-heading">All files</h1><p id="file-count"></p></div>
+          <div class="segmented" role="group" aria-label="File view"><button id="grid-view" data-icon="grid" aria-label="Grid view" aria-pressed="true"></button><button id="list-view" data-icon="list" aria-label="List view" aria-pressed="false"></button></div>
+        </header>
+        <div id="category-filters" class="filters" aria-label="File categories"></div>
+        <div id="library-grid" class="library-grid"></div>
+        <button id="library-more" hidden>Show more files</button>
+        <div id="library-empty" class="empty-panel" hidden></div>
+      </section>
+      <section id="transfers" class="page" hidden>
+        <header class="heading"><div><h1>Transfers</h1><p>Manage activity across your vault.</p></div></header>
+        <section id="transfer-panel" class="transfer-panel" aria-labelledby="transfer-title">
+          <div class="section-title"><h2 id="transfer-title">Activity</h2><span id="transfer-overview" class="subtle"></span></div>
+          <div id="transfer-empty" class="empty-panel">Your uploads and downloads will appear here.</div>
+          <div class="transfer-list" id="transfer-list"></div>
+        </section>
+      </section>
+      <section id="connection" class="page" hidden>
+        <header class="heading"><div><h1>Telegram</h1><p>Connect your account to a dedicated private channel.</p></div></header>
+        <div class="card">
+          <div class="card-head"><div><h2>Account</h2><p id="account-state">Offline</p></div><button id="disconnect" data-action hidden>Disconnect</button></div>
+          <div class="card-body">
+            <button id="connect" class="primary" data-action hidden>Connect saved session</button>
+            <button id="new-sign-in" data-action>Sign in with Telegram</button>
+            <form id="credentials" class="stack" autocomplete="off" hidden>
+              <label>Telegram API ID<input id="api-id" type="number" min="1" max="2147483647" required></label>
+              <label>Telegram API hash<input id="api-hash" type="password" minlength="32" maxlength="32" required></label>
+              <label>Phone number<input id="phone" type="tel" placeholder="+12025550123" required></label>
+              <button class="primary" data-action>Request code</button>
+            </form>
+            <form id="verify-code" class="stack" autocomplete="off" hidden>
+              <label>Telegram sign-in code<input id="code" type="password" inputmode="numeric" required></label>
+              <button class="primary" data-action>Verify code</button>
+            </form>
+            <form id="verify-password" class="stack" autocomplete="off" hidden>
+              <label>Telegram two-step verification password<input id="password" type="password" required></label>
+              <button class="primary" data-action>Finish sign-in</button>
+            </form>
+          </div>
+        </div>
+        <div class="card"><div class="card-head"><div><h2>Storage channel</h2><p id="channel-state">A channel has not been created.</p></div><button id="create-channel" data-action>Create private channel</button></div></div>
+      </section>
+
+      <section id="settings" class="page" hidden>
+        <header class="heading"><div><h1>Drive settings</h1><p>Choose the Explorer letter and local cache limit.</p></div></header>
+        <div class="card">
+          <div class="card-head"><div><h2>Local storage</h2><p id="data-path">D:\FerrumDrive\data</p></div></div>
+          <form id="preferences" class="card-body stack">
+            <div class="field-row"><label>Drive letter<select id="letter"></select></label><label>Encrypted read cache (MiB)<input id="cache-mib" required type="number" min="0" max="32768"></label></div>
+            <p class="hint">Set the cache to 0 to disable it. Download checkpoints are encrypted and kept separately until export completes.</p>
+            <button class="primary" data-action>Save settings</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Explorer bridge</h2><p>Use an approved WinFsp installation and a verified rclone executable.</p></div></div>
+          <div class="card-body stack">
+            <div class="inline"><button id="pick-bridge" data-action>Choose rclone.exe</button><span id="bridge-path">No executable selected</span></div>
+            <label>Verified rclone.exe SHA-256<input id="bridge-hash" spellcheck="false" maxlength="64" autocomplete="off" placeholder="64 hexadecimal characters"></label>
+            <p class="hint">FerrumDrive checks this digest before launch. See the setup guide for release verification.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="recovery" class="page" hidden>
+        <header class="heading"><div><h1>Recovery</h1><p>Export an encrypted catalog or restore it into an empty vault.</p></div></header>
+        <div class="card">
+          <div class="card-head"><div><h2>Recovery file</h2><p>Keep the recovery file and its passphrase separately.</p></div></div>
+          <form id="recovery-form" class="card-body stack" autocomplete="off">
+            <label>Recovery passphrase<input id="recovery-pass" type="password" minlength="16" maxlength="1024" required placeholder="At least 16 characters"></label>
+            <div class="inline"><button class="primary" value="export" data-action>Export recovery file</button><button value="import" data-action>Import recovery file</button></div>
+            <p class="hint">The recovery file contains the vault key and catalog. File chunks remain in Telegram.</p>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Restore channel access</h2><p>If a new session cannot open the recovered channel, use its private invite link while signed in as its owner.</p></div></div>
+          <form id="invite-form" class="card-body stack" autocomplete="off">
+            <label>Private Telegram invite link<input id="invite" type="password" required placeholder="https://t.me/+…"></label>
+            <button id="restore-channel" data-action>Verify channel access</button>
+          </form>
+        </div>
+      </section>
+
+      <dialog id="details-modal" class="details-dialog" aria-labelledby="details-title">
+        <div class="dialog-head"><span class="label">FILE DETAILS</span><form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close details"></button></form></div>
+        <div id="details-art"></div>
+        <h2 id="details-title"></h2>
+        <dl id="details-data"></dl>
+        <p id="details-note" class="subtle"></p>
+        <div class="inline"><button id="details-preview" class="primary" data-icon="play" hidden>Open local preview</button><button id="details-download" data-icon="download">Save copy</button></div>
+      </dialog>
+      <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+        <div class="viewer-head"><h2 id="viewer-title"></h2><div class="inline"><button id="viewer-fullscreen" data-icon="fullscreen">Fullscreen</button><form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close viewer"></button></form></div></div>
+        <div id="viewer-stage"></div>
+      </dialog>
+      <input id="preview-input" type="file" hidden>
+      <button id="transfer-float" class="transfer-float" data-icon="transfer" hidden><span id="float-label"></span><span data-icon="arrow"></span></button>      <dialog id="cancel-transfer-dialog" aria-labelledby="cancel-transfer-title">
+        <form method="dialog">
+          <h2 id="cancel-transfer-title">Cancel transfer?</h2>
+          <p id="cancel-transfer-detail"></p>
+          <div class="inline confirm-actions">
+            <button value="keep" autofocus>Keep transfer</button>
+            <button value="discard">Cancel and discard staging</button>
+          </div>
+        </form>
+      </dialog>      <div id="feedback" class="feedback" role="status" aria-live="polite" hidden><span id="feedback-text"></span><progress id="progress" max="100" aria-label="Transfer progress" hidden></progress></div>
+    </div>
+    <footer><span id="footer-status">Local encryption active</span><span>Based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic</span></footer>
+  </main>
+</div>
+</body>
+</html>
+
+
+
+

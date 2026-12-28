@@ -1,0 +1,25 @@
+{
+  "productName": "FerrumDrive",
+  "version": "0.1.0",
+  "identifier": "local.personal.ferrumdrive",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "copyright": "Based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic"
+  }
+}
+
+
