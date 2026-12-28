@@ -2,6 +2,53 @@
 
 FerrumDrive is a personal Windows adaptation of Tele2Drive by dimzfrantic and Xerife TeleDisco by Xerife Tech. The original Tele2Drive checkout was inspected at commit `4dc2b73a3426addabc7f0a7f5c1bb016c4d7e364`. The license texts are included verbatim. `LICENCA.txt` is authoritative. This repository is a private personal source backup. Review the original license before any public distribution.
 
+## Installation (Windows 10/11, x64)
+
+This private repository contains the **FerrumDrive Cinema source code**, not a prebuilt installer or any Telegram account data. If you already have the local Cinema executable, you can use that instead of rebuilding.
+
+### 1. Install the build prerequisites
+
+- [Git for Windows](https://git-scm.com/download/win)
+- [Rust (stable, Windows MSVC toolchain)](https://rustup.rs/)
+- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK.
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is not already installed.
+
+See the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/) for details. Use official downloads; do not install an unverified driver.
+
+### 2. Clone and build
+
+Open PowerShell. Clone into a new folder rather than overwriting an existing FerrumDrive installation. Sign in to GitHub through its supported authentication flow if prompted (the repository is private).
+
+```powershell
+git clone https://github.com/neeraj181-dot/FerrumDrive.git D:\FerrumDrive-source
+cd D:\FerrumDrive-source
+rustup toolchain install stable-x86_64-pc-windows-msvc
+cargo +stable-x86_64-pc-windows-msvc build --release --locked
+```
+
+The release executable is built at `target\release\FerrumDrive.exe`. Keep any `WebView2Loader.dll` produced by the build alongside it. The source contains the Cinema interface; the executable name from Cargo may remain `FerrumDrive.exe`.
+
+```powershell
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item -LiteralPath 'target\release\FerrumDrive.exe' -Destination 'dist\FerrumDrive-Cinema.exe'
+if (Test-Path 'target\release\WebView2Loader.dll') {
+    Copy-Item -LiteralPath 'target\release\WebView2Loader.dll' -Destination dist
+}
+Get-FileHash -Algorithm SHA256 -LiteralPath 'dist\FerrumDrive-Cinema.exe'
+.\dist\FerrumDrive-Cinema.exe
+```
+
+The standard MSVC build instructions are provided for a fresh workstation; the original verified personal release used the LLVM-MinGW build path described in [Build from source](#build-from-source). If the standard build fails, refer to that section and `build-gnu.ps1` rather than changing system security settings.
+
+### 3. Connect and use FerrumDrive
+
+1. Open [Telegram API development tools](https://my.telegram.org), sign in, and create your own Desktop application. Keep the API ID/hash and login code private.
+2. In FerrumDrive, open **Telegram → Sign in with Telegram**. Use your own credentials, then create or reconnect to your dedicated private storage channel.
+3. Open **Vault** and upload one small, non-sensitive file. Wait for **Complete**, then use **Save copy** to recover it and verify that it opens correctly. Keep originals and export recovery metadata.
+4. To browse in File Explorer, follow [Enable Explorer access](#enable-explorer-access-after-approval) to verify rclone and WinFsp, configure an unused drive letter such as T:, and mount the drive.
+
+**Important:** the Cinema build mounts the Explorer drive read-only. Upload through FerrumDrive's window; direct drag-and-drop into T: is not supported in this stable version. The encrypted cache is local working space, not a cloud-storage quota. Telegram retention and account limits still apply.
+
 ## Set up the vault
 
 1. Close the previous FerrumDrive window and launch the executable you built for Cinema as your normal Windows user. The app needs Windows x64, Microsoft Edge WebView2 and a writable application data directory. Keep the Microsoft-signed `WebView2Loader.dll` beside the executable and use `dist\SHA256SUMS.txt` to check both files. Confirm **Home** opens offline.
@@ -38,8 +85,3 @@ In an empty FerrumDrive vault, select **Import recovery file** and supply the re
 Use a Windows x64 Rust toolchain and a Windows resource compiler. The usual MSVC build uses the Visual C++ build tools and Windows SDK. Run `cargo build --release --locked` from this directory, then copy `target\release\FerrumDrive.exe` and its `WebView2Loader.dll` if emitted, into `dist`. For a checked GNU build, the toolchain script also accepts a local, previously verified LLVM-MinGW `bin` directory.
 
 Run the offline dummy-data encryption and recovery tests with `cargo test --offline --locked --no-default-features` after fetching the locked dependencies. The GNU script runs those tests before it builds the desktop executable. See [AUDIT.md](AUDIT.md) for verification scope.
-
-
-
-
-
