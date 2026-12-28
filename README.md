@@ -1,97 +1,148 @@
 # FerrumDrive
 
-FerrumDrive is a personal Windows adaptation of Tele2Drive by dimzfrantic and Xerife TeleDisco by Xerife Tech. The original Tele2Drive checkout was inspected at commit `4dc2b73a3426addabc7f0a7f5c1bb016c4d7e364`. The license texts are included verbatim in [LICENSE](LICENSE) and [LICENCA.txt](LICENCA.txt) (`LICENCA.txt` is authoritative). Keep this build private pending license review.
+**Turn your Telegram account into a personal Windows cloud drive.**
 
-## Key Capabilities
+FerrumDrive is a Rust and Tauri desktop application that lets you store, organize and access files through your own private Telegram channel, with a cinematic media library and Windows File Explorer integration.
 
-- **Cinema Interface**: Black and charcoal media vault UI with restrained red accents, featured hero spotlight, horizontally scrollable rows (`Continue Watching`, `Recently Added`, `Videos`, `Photos`, `Documents`, `Projects & Archives`), real cached/local thumbnail extraction, custom video player with floating mini-player, and File Manager grid/table views.
-- **Persistent Read/Write Virtual Drive**: Mounts as a Windows Explorer drive letter (default `T:`) using an approved WinFsp installation and SHA-256-verified `rclone.exe` over a private loopback WebDAV bridge (`--vfs-cache-mode writes`). Supports drag-and-drop, copy/paste in both directions, folder creation, renaming, moving, deleting, and direct file saving from Windows applications.
-- **Encrypted Buffered Writes & Background Sync**: Explorer writes stream into 4 MiB `XChaCha20-Poly1305` encrypted local staging (`write-cache/`) and an encrypted persistent sync queue (`sync-queue.fd`), keeping Explorer responsive while uploading chunks to Telegram in the background with per-chunk checkpoints, resumable recovery across restarts, and exponential-backoff retries on network drops. Pending files remain immediately readable from local encrypted staging and are marked synced only after every chunk is confirmed by Telegram.
-- **System Tray, Single-Instance & Startup**: Closing the window hides FerrumDrive to the Windows system tray while keeping the mounted drive and background sync running. Relaunching the executable restores and focuses the existing window without vault lock conflicts. Optional settings support **Start with Windows** (`--tray`), **Auto-mount on startup**, and **Auto-reconnect**.
+![FerrumDrive Cinema](docs/screenshots/cinema-home.png)
 
-## Installation (Windows 10/11, x64)
+## Features
 
-This repository contains the **FerrumDrive source code**, not a prebuilt executable or any Telegram account data.
+- Persistent read/write virtual drive in Windows Explorer
+- Drag and drop, copy and paste, and direct file saving
+- Cinematic video and photo library
+- Background uploads and downloads
+- Encrypted vault and resumable transfers
+- System tray, automatic startup and reconnection
+- File recovery and backup options
 
-### 1. Build Prerequisites
+## Download
 
-- [Git for Windows](https://git-scm.com/download/win)
-- [Rust (stable, Windows MSVC or GNU toolchain)](https://rustup.rs/)
-- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK (for the MSVC toolchain), or a verified LLVM-MinGW / WinLibs GNU toolchain (see [Build from source](#build-from-source)).
-- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if not already installed on Windows 10/11.
+Visit the [GitHub Releases page](https://github.com/neeraj181-dot/FerrumDrive/releases) to check for the latest Windows release.
 
-See the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/) for details. Use official downloads and do not install unverified drivers.
+If no release is available yet, follow the build-from-source instructions below.
 
-### 2. Clone and Build
+## System requirements
 
-```powershell
-git clone https://github.com/neeraj181-dot/FerrumDrive.git D:\FerrumDrive-source
-cd D:\FerrumDrive-source
-rustup toolchain install stable-x86_64-pc-windows-msvc
-cargo +stable-x86_64-pc-windows-msvc build --release --locked
-```
+- Windows 10 or 11 (64-bit)
+- Internet connection
+- Telegram account
+- Microsoft Edge WebView2 Runtime
+- WinFsp and rclone for Explorer integration
 
-The release executable is built at `target\release\FerrumDrive.exe`. Keep any emitted `WebView2Loader.dll` alongside it:
+## Installation
 
-```powershell
-New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item -LiteralPath 'target\release\FerrumDrive.exe' -Destination 'dist\FerrumDrive-Cinema.exe' -Force
-if (Test-Path 'target\release\WebView2Loader.dll') {
-    Copy-Item -LiteralPath 'target\release\WebView2Loader.dll' -Destination 'dist' -Force
-}
-Get-FileHash -Algorithm SHA256 -LiteralPath 'dist\FerrumDrive-Cinema.exe'
-.\dist\FerrumDrive-Cinema.exe
-```
+### Step 1: Install FerrumDrive
 
-For the checked GNU/LLD build flow, see [build-gnu.ps1](build-gnu.ps1) and [Build from source](#build-from-source).
+1. Download the Windows release ZIP and verify its published SHA-256 checksum.
+2. Extract the ZIP into a folder of your choice.
+3. Open **FerrumDrive.exe**.
+4. Keep WebView2Loader.dll in the same folder.
 
-## Set Up the Vault
+If required, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-1. Launch `FerrumDrive-Cinema.exe` as your normal Windows user (the application requires Windows x64, Microsoft Edge WebView2, and a writable `D:\FerrumDrive\data` directory). Confirm **Home** opens offline.
-2. Visit [Telegram API development tools](https://my.telegram.org) and create your own Telegram application. On the **Telegram** page in FerrumDrive, choose **Sign in with Telegram** and enter your API ID, API hash, international phone number, Telegram code, and two-step verification password if prompted. The saved session is protected by Windows DPAPI for the current Windows user.
-3. Click **Create private channel** to create a dedicated single-member private broadcast channel titled **FerrumDrive Vault**. Keep it private with auto-delete off and its channel description intact.
-4. In **Home** or **File Manager**, upload a small non-sensitive file and use **Save copy** to recover it to a different folder. Compare hashes with `Get-FileHash -Algorithm SHA256 -LiteralPath '<file>'`.
-5. In **Recovery**, export an encrypted `.fdr` recovery file with a strong unique passphrase (at least 16 characters) and export a fresh copy after additions to your vault. Keep the passphrase separately and retain independent backups of irreplaceable files.
+### Step 2: Connect Telegram
 
-See [Telegram's API registration guide](https://core.telegram.org/api/obtaining_api_id) and [Telegram API terms](https://core.telegram.org/api/terms).
+1. Visit [my.telegram.org](https://my.telegram.org/).
+2. Sign in and open **API development tools**.
+3. Create an application and obtain your API ID and API hash.
+4. Open the Telegram tab in FerrumDrive.
+5. Select **Sign in with Telegram** and enter your credentials.
+6. Complete the verification process.
+7. Select **Create private channel** to create your personal vault.
 
-## Enable Persistent Read/Write Explorer Drive
+Never share your Telegram credentials or verification code.
 
-The application, uploads, downloads, media viewer, and recovery controls work without mount components. To mount as a Windows Explorer drive (`T:` by default):
+### Step 3: Install Explorer dependencies
 
-1. Obtain WinFsp from [WinFsp downloads](https://winfsp.dev/rel/), check its Authenticode signature with `Get-AuthenticodeSignature -LiteralPath '<installer.msi>'`, and install it after your review.
-2. Obtain the official Windows x64 rclone ZIP from [rclone downloads](https://rclone.org/downloads/), verify its checksum, extract it to a trusted folder on `D:`, and compute `rclone.exe`'s SHA-256:
-   ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '<path-to-rclone.exe>'
-   ```
-3. In **Drive settings**:
-   - Choose `rclone.exe`, enter its 64-character SHA-256 digest, and click **Save bridge settings** (FerrumDrive verifies the digest on save and again before every launch).
-   - Select your drive letter (`E:`–`Z:`), encrypted read cache limit (MiB), and optional **Start with Windows**, **Automatically connect and mount drive on startup**, and **Automatically reconnect** toggles, then click **Save settings**.
-4. Click **Mount drive** in the sidebar, then **Open Explorer**.
-   - Closing the main window minimizes FerrumDrive to the Windows system tray while keeping `T:` mounted and background sync active.
-   - Relaunching `FerrumDrive-Cinema.exe` restores and focuses the running window.
-   - Use the system tray menu (**Open FerrumDrive**, **Open Drive**, **Mount Drive**, **Unmount Drive**, **Exit FerrumDrive**) or **Quit FerrumDrive** in Drive settings to unmount cleanly and exit.
+- [Download WinFsp](https://winfsp.dev/rel/) and install it.
+- [Download rclone for Windows x64](https://rclone.org/downloads/).
+- Verify the rclone ZIP using its [official release checksums](https://rclone.org/release_signing/) and extract it.
 
-Runtime data (`vault.fd`, `settings.json`, `telegram.dpapi`, `sync-queue.fd`, `cache/`, `write-cache/`, `rclone-vfs/`, and `webview/`) lives under `D:\FerrumDrive\data`.
-
-## Control Transfers & Background Sync
-
-Use **Transfers** to monitor uploads, Explorer reads, and background sync progress (bytes, percentage, speed, and phase). Pause takes effect at the next chunk boundary; Resume continues from retained checkpoints; Cancel requests confirmation before discarding staging owned by that transfer.
-
-For queued Explorer writes, FerrumDrive checkpoints every confirmed 4 MiB chunk in `sync-queue.fd` and retries automatically with exponential backoff after network interruptions. A file is reported as **Encrypted & Synced** only after all chunks are uploaded and committed to `vault.fd`.
-
-## Recover on a Fresh Installation
-
-In an empty FerrumDrive vault, open **Recovery**, select **Import recovery file**, and enter your recovery passphrase. Sign in as the original channel owner. If Telegram requires a fresh access hash for the new session, create a temporary private invite link for that same channel in Telegram, paste it into **Restore channel access**, and revoke the invite link afterward.
-
-## Build from Source & Run Tests
-
-Use a Windows x64 Rust toolchain (`msvc` or `gnu` with LLD/MinGW via `build-gnu.ps1`). To run the offline verification suite:
+Open PowerShell in the extracted rclone folder and run:
 
 ```powershell
-cargo test --offline --locked --no-default-features
-cargo test --offline --locked --no-default-features --features telegram --test recovery
-cargo test --offline --locked --bin FerrumDrive
+(Get-FileHash .\rclone.exe -Algorithm SHA256).Hash
 ```
 
-To run the `rclone` WebDAV R/W loopback test, set `FERRUM_TEST_RCLONE` to your verified `rclone.exe` path before running `cargo test --offline --locked --bin FerrumDrive`. See [AUDIT.md](AUDIT.md) for security and verification notes.
+Copy the complete 64-character hash.
+
+### Step 4: Mount your drive
+
+1. Open **Drive settings**.
+2. Select **Choose rclone.exe**.
+3. Paste the SHA-256 hash and save the bridge settings.
+4. Choose an available drive letter, such as T:.
+5. Click **Mount drive**.
+
+![Drive settings](docs/screenshots/drive-settings.png)
+
+Your new drive should appear in Windows File Explorer.
+
+### Step 5: Start using FerrumDrive
+
+Copy a small test file into the drive. In FerrumDrive, open **Transfers** and wait until it is marked **Encrypted & Synced**.
+
+![File manager](docs/screenshots/file-manager.png)
+
+## Automatic connection
+
+Enable these options in Drive settings:
+
+- Start with Windows
+- Automatically connect and mount on startup
+- Automatically reconnect
+
+Closing the window keeps FerrumDrive running in the system tray. Use **Exit FerrumDrive** or **Unmount Drive** to safely disconnect.
+
+## Build from source
+
+Install [Rust](https://rustup.rs/), Git, and the required [Tauri Windows development tools](https://v2.tauri.app/start/prerequisites/).
+
+```powershell
+git clone https://github.com/neeraj181-dot/FerrumDrive.git
+cd FerrumDrive
+cargo build --release --locked
+```
+
+The executable will be available in the build output directory. Consult the project's build-gnu.ps1 for the alternative GNU/LLD build workflow.
+
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| Drive does not mount | Check WinFsp, rclone and Telegram connection. |
+| Invalid SHA-256 | Calculate the hash for the exact rclone.exe you selected. |
+| Drive letter unavailable | Choose a different unused drive letter. |
+| App already running | Open FerrumDrive from the system tray. |
+| File not synced | Check Transfers and internet connectivity. |
+| App fails to launch | Check WebView2 Runtime. |
+
+## Security and data
+
+FerrumDrive protects its own vault records and staging with encryption. Its separate rclone write cache must also be protected if you store sensitive data.
+
+A completed Explorer copy does not necessarily mean the Telegram upload is finished. Check the sync status before disconnecting.
+
+Keep independent backups of important files and export an encrypted recovery file through the Recovery tab.
+
+FerrumDrive is an experimental tool, not a replacement for a reliable backup. Performance depends on your internet connection and local storage.
+
+## License
+
+FerrumDrive's independently authored code is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Credits
+
+Inspired by:
+
+- [Tele2Drive](https://github.com/dimzfrantic/Tele2Drive) by dimzfrantic
+- Xerife TeleDisco by [Xerife Tech](https://youtube.com/@xerifetech)
+
+FerrumDrive is an unofficial third-party project and is not affiliated with Telegram.
+
+## Support
+
+Found a bug or have an improvement idea? Open a [GitHub issue](https://github.com/neeraj181-dot/FerrumDrive/issues).
+
+Please remove credentials and personal information from screenshots and logs.
