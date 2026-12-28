@@ -122,3 +122,118 @@ fn windows_dpapi_rejects_modified_data() -> anyhow::Result<()> {
     assert!(ferrumdrive::windows::dpapi(&protected, false).is_err());
     Ok(())
 }
+
+#[cfg(all(windows, feature = "telegram"))]
+#[test]
+fn explorer_bridge_settings_verify_and_persist_across_restart() -> anyhow::Result<()> {
+    let tmp = Scratch::new()?;
+    let vault_root = tmp.0.join("vault-data");
+    fs::create_dir_all(&vault_root)?;
+    // Legacy settings.json without bridge fields must load cleanly.
+    fs::write(vault_root.join("settings.json"), br#"{"letter":"T","cache_mib":512}"#)?;
+
+    let bridge_dir = tmp.0.join("bridge");
+    fs::create_dir_all(&bridge_dir)?;
+    let rclone = bridge_dir.join("rclone.exe");
+    let payload = b"dummy rclone executable payload for sha256 verification";
+    fs::write(&rclone, payload)?;
+    let expected_hash = hex(&digest(payload));
+
+    let wrong_exe = bridge_dir.join("other.exe");
+    fs::write(&wrong_exe, payload)?;
+    let wrong_hash = "0".repeat(64);
+
+    {
+        let mut drive = ferrumdrive::drive::Drive::new(vault_root.clone())?;
+        assert_eq!(drive.settings.letter, 'T');
+        assert_eq!(drive.settings.cache_mib, 512);
+        assert_eq!(drive.settings.bridge_path, None);
+        assert_eq!(drive.settings.bridge_hash, None);
+
+        // Reject invalid filename, malformed digest, and mismatched SHA-256.
+        assert!(drive.save_bridge(Some(&wrong_exe), Some(&expected_hash)).is_err());
+        assert!(drive.save_bridge(Some(&rclone), Some("not-hex")).is_err());
+        assert!(drive.save_bridge(Some(&rclone), Some(&wrong_hash)).is_err());
+        assert_eq!(drive.settings.bridge_path, None);
+        assert_eq!(drive.settings.bridge_hash, None);
+
+        // Save valid bridge settings with uppercase hex digest; stored normalized lowercase.
+        let upper_hash = expected_hash.to_ascii_uppercase();
+        drive.save_bridge(Some(&rclone), Some(&upper_hash))?;
+        assert!(drive.settings.bridge_path.as_deref().is_some_and(|p| p.ends_with("rclone.exe")));
+        assert_eq!(drive.settings.bridge_hash.as_deref(), Some(expected_hash.as_str()));
+    }
+
+    // Reopen Drive (simulates full app restart) and confirm bridge settings persist.
+    {
+        let mut drive = ferrumdrive::drive::Drive::new(vault_root.clone())?;
+        let saved_path = drive.settings.bridge_path.clone();
+        assert!(saved_path.as_deref().is_some_and(|p| p.ends_with("rclone.exe")));
+        assert_eq!(drive.settings.bridge_hash.as_deref(), Some(expected_hash.as_str()));
+
+        // Updating local storage preferences must preserve bridge settings.
+        drive.update_local_settings('U', 256, true, true, false)?;
+    }
+
+    {
+        let mut drive = ferrumdrive::drive::Drive::new(vault_root.clone())?;
+        assert_eq!(drive.settings.letter, 'U');
+        assert_eq!(drive.settings.cache_mib, 256);
+        assert!(drive.settings.start_with_windows);
+        assert!(drive.settings.auto_mount);
+        assert!(!drive.settings.auto_reconnect);
+        assert!(drive.settings.bridge_path.as_deref().is_some_and(|p| p.ends_with("rclone.exe")));
+        assert_eq!(drive.settings.bridge_hash.as_deref(), Some(expected_hash.as_str()));
+
+        // Clearing bridge settings persists across restart.
+        drive.save_bridge(None, None)?;
+    }
+
+    let reopened = ferrumdrive::drive::Drive::new(vault_root)?;
+    assert_eq!(reopened.settings.bridge_path, None);
+    assert_eq!(reopened.settings.bridge_hash, None);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn single_instance_prevents_duplicate_and_signals_primary() -> anyhow::Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let tmp = Scratch::new()?;
+    let vault_root = tmp.0.join("single-instance-vault");
+    fs::create_dir_all(&vault_root)?;
+
+    let primary = ferrumdrive::windows::SingleInstance::acquire(&vault_root, true)?
+        .expect("primary instance must acquire lock");
+    let show_calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&show_calls);
+    primary.start_listener(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+
+    // Secondary instance with show_existing=true must fail to acquire and wake primary.
+    let secondary = ferrumdrive::windows::SingleInstance::acquire(&vault_root, true)?;
+    assert!(secondary.is_none());
+    for _ in 0..20 {
+        if show_calls.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(show_calls.load(Ordering::SeqCst), 1);
+
+    // Secondary instance with show_existing=false (--tray) must not wake window.
+    let tray_dup = ferrumdrive::windows::SingleInstance::acquire(&vault_root, false)?;
+    assert!(tray_dup.is_none());
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(show_calls.load(Ordering::SeqCst), 1);
+
+    // Dropping primary releases mutex & closes listener so a new primary can start.
+    drop(primary);
+    let restarted = ferrumdrive::windows::SingleInstance::acquire(&vault_root, true)?;
+    assert!(restarted.is_some());
+    Ok(())
+}

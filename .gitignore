@@ -22,24 +22,34 @@
 !/vendor/LICENSE-rclone.txt
 !/vendor/LICENSE-winfsp.txt
 
-# Exclude runtime data, build output and local material anywhere.
+# Exclude runtime data, backups, build output, caches, and credentials anywhere.
 **/data/
+**/backup/
 **/tools/
 **/dist/
 **/target*/
 **/gen/
 **/cache/
 **/caches/
+**/write-cache/
+**/rclone-vfs/
+**/stage/
+**/stage-data/
 **/logs/
+**/.cargo-home/
 **/.env*
 **/.credentials*
 **/secrets/
+**/settings.json
+**/vault.lock
+**/sync-queue*
 **/*.session*
 **/*.dpapi
 **/*.fdr
 **/*.fdp
 **/*.fdc
 **/*.fds
+**/*.fdw
 **/*.fd
 **/*.db*
 **/*.sqlite*

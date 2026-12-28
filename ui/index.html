@@ -11,65 +11,172 @@
 </head>
 <body>
 <div class="shell">
-  <aside class="rail">
-    <div class="brand"><span class="sigil" aria-hidden="true"></span><div><strong>FerrumDrive</strong><small>Personal cloud</small></div></div>
+  <aside class="rail" aria-label="Primary navigation">
+    <div class="brand">
+      <span class="sigil" aria-hidden="true"></span>
+      <div>
+        <strong>FerrumDrive</strong>
+        <small>Cinema Vault</small>
+      </div>
+    </div>
+
+    <div class="rail-search">
+      <div class="search-wrap">
+        <span data-icon="search" aria-hidden="true"></span>
+        <input type="search" id="vault-search" aria-label="Search your vault" placeholder="Search...">
+        <kbd>/</kbd>
+      </div>
+    </div>
+
     <nav aria-label="FerrumDrive">
-      <span class="nav-label">LIBRARY</span>
+      <span class="nav-label">BROWSE</span>
       <button class="nav here" data-page="vault" data-icon="home" aria-current="page">Home</button>
-      <button class="nav" data-page="library" data-icon="library">All files</button>
+      <button class="nav" data-nav-category="Videos" data-icon="video">Videos</button>
+      <button class="nav" data-nav-category="Photos" data-icon="photo">Photos</button>
+      <button class="nav" data-page="library" data-icon="library">File Manager</button>
+      <button class="nav" id="nav-folders-btn" data-icon="folder">Folders</button>
+
+      <span class="nav-label second">LIBRARY</span>
+      <button class="nav" data-nav-category="Recent" data-icon="clock">Recently Added</button>
       <button class="nav" data-page="transfers" data-icon="transfer">Transfers <span id="transfer-badge" hidden></span></button>
-      <span class="nav-label second">WORKSPACE</span>
+
+      <span class="nav-label second">STORAGE &amp; VAULT</span>
       <button class="nav" data-page="connection" data-icon="send">Telegram</button>
       <button class="nav" data-page="settings" data-icon="drive">Drive settings</button>
       <button class="nav" data-page="recovery" data-icon="shield">Recovery</button>
     </nav>
+
     <div class="rail-bottom">
-      <div class="rail-drive"><div><span id="drive-letter">T:</span><strong id="drive-state">Unmounted</strong></div>
+      <div class="rail-drive">
+        <div class="rail-drive-head">
+          <span id="drive-letter">T:</span>
+          <strong id="drive-state">Unmounted</strong>
+        </div>
         <p id="drive-detail">Connect Telegram to mount.</p>
-        <button id="mount" data-action>Mount drive</button><button id="explorer" data-action hidden>Open Explorer</button><button id="unmount" data-action hidden>Unmount</button>
+        <div class="rail-drive-actions">
+          <button id="mount" data-action>Mount drive</button>
+          <button id="explorer" data-action hidden>Open Explorer</button>
+          <button id="unmount" data-action hidden>Unmount</button>
+        </div>
       </div>
-      <div class="rail-foot"><span id="rail-dot" class="dot"></span><span id="rail-status">Offline</span></div>
+      <div class="rail-foot">
+        <span id="rail-dot" class="dot"></span>
+        <span id="rail-status">Offline</span>
+      </div>
     </div>
   </aside>
+
   <main>
     <header class="topbar">
-      <div class="search-wrap"><span data-icon="search" aria-hidden="true"></span><input type="search" id="vault-search" aria-label="Search your vault" placeholder="Search your vault"><kbd>/</kbd></div>
-      <button id="upload" class="primary" data-action data-icon="upload">Upload files</button>
+      <div class="topbar-left">
+        <div id="topbar-context" class="topbar-context">
+          <span id="topbar-section" class="topbar-section">Cinema Home</span>
+          <span id="home-count" class="topbar-pill"></span>
+          <span id="sync-pill" class="topbar-pill sync-pill" hidden></span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="topbar-storage" class="ghost-btn" type="button" data-icon="drive" title="Jump to Drive &amp; Storage controls">
+          <span id="topbar-storage-label">Drive T:</span>
+        </button>
+        <button id="scan-media" class="ghost-btn" type="button" data-icon="photo" title="Scan a local folder to populate real thumbnails and instant playback">Link thumbnails</button>
+        <button id="new-folder-top" class="ghost-btn" type="button" data-icon="folder">New folder</button>
+        <button id="upload" class="primary" data-action data-icon="upload">Upload files</button>
+      </div>
     </header>
+
     <div class="main-inner">
       <section id="vault" class="page">
-        <div class="heading home-heading"><h1>Home</h1><span id="home-count" class="subtle"></span></div>
         <div id="feature-layout" class="feature-layout">
           <article id="featured" class="feature"></article>
-          <aside id="feature-aside" class="feature-aside" aria-label="Library shortcuts"></aside>
+          <aside id="feature-aside" class="feature-aside" aria-label="Up next"></aside>
         </div>
-        <button id="drop-zone" class="drop-zone" type="button" data-action><span class="drop-icon" data-icon="upload"></span><span><strong>Drop files here to upload</strong><small>Or click to browse your computer</small></span><span class="drop-link" aria-hidden="true">Choose files <span data-icon="arrow"></span></span></button>
+
+        <button id="drop-zone" class="drop-zone" type="button" data-action>
+          <span class="drop-icon" data-icon="upload"></span>
+          <span class="drop-copy">
+            <strong>Drop files here to encrypt and upload</strong>
+            <small>Or click to choose videos, photos, documents, or archives</small>
+          </span>
+          <span class="drop-link" aria-hidden="true">Browse files <span data-icon="arrow"></span></span>
+        </button>
+
         <div id="shelves"></div>
       </section>
+
       <section id="library" class="page" hidden>
-        <header class="heading"><div><h1 id="library-heading">All files</h1><p id="file-count"></p></div>
-          <div class="segmented" role="group" aria-label="File view"><button id="grid-view" data-icon="grid" aria-label="Grid view" aria-pressed="true"></button><button id="list-view" data-icon="list" aria-label="List view" aria-pressed="false"></button></div>
+        <header class="heading library-head">
+          <div>
+            <h1 id="library-heading">File Manager</h1>
+            <p id="file-count"></p>
+          </div>
+          <div class="library-controls">
+            <label class="sort-wrap" aria-label="Sort files">
+              <span>Sort</span>
+              <select id="library-sort">
+                <option value="name">Name (A–Z)</option>
+                <option value="recent">Recently added</option>
+                <option value="size-desc">Largest first</option>
+                <option value="size-asc">Smallest first</option>
+                <option value="type">Category</option>
+              </select>
+            </label>
+            <button id="scan-media-lib" type="button" data-icon="photo">Link local media</button>
+            <button id="new-folder-lib" type="button" data-icon="folder">New folder</button>
+            <div class="segmented" role="group" aria-label="File view">
+              <button id="grid-view" data-icon="grid" aria-label="Cinema grid view" aria-pressed="true"></button>
+              <button id="list-view" data-icon="list" aria-label="File manager table view" aria-pressed="false"></button>
+            </div>
+          </div>
         </header>
-        <div id="category-filters" class="filters" aria-label="File categories"></div>
+
+        <div class="filter-dock">
+          <div id="category-filters" class="filters" aria-label="File categories"></div>
+          <div id="folder-bar" class="folder-bar" aria-label="Folders"></div>
+        </div>
+
         <div id="library-grid" class="library-grid"></div>
         <button id="library-more" hidden>Show more files</button>
         <div id="library-empty" class="empty-panel" hidden></div>
       </section>
+
       <section id="transfers" class="page" hidden>
-        <header class="heading"><div><h1>Transfers</h1><p>Manage activity across your vault.</p></div></header>
+        <header class="heading">
+          <div>
+            <h1>Transfers</h1>
+            <p>Manage encrypted uploads, downloads, and Explorer reads.</p>
+          </div>
+        </header>
         <section id="transfer-panel" class="transfer-panel" aria-labelledby="transfer-title">
-          <div class="section-title"><h2 id="transfer-title">Activity</h2><span id="transfer-overview" class="subtle"></span></div>
+          <div class="section-title">
+            <h2 id="transfer-title">Activity</h2>
+            <span id="transfer-overview" class="subtle"></span>
+          </div>
           <div id="transfer-empty" class="empty-panel">Your uploads and downloads will appear here.</div>
           <div class="transfer-list" id="transfer-list"></div>
         </section>
       </section>
+
       <section id="connection" class="page" hidden>
-        <header class="heading"><div><h1>Telegram</h1><p>Connect your account to a dedicated private channel.</p></div></header>
+        <header class="heading">
+          <div>
+            <h1>Telegram</h1>
+            <p>Connect your account to a dedicated private channel.</p>
+          </div>
+        </header>
         <div class="card">
-          <div class="card-head"><div><h2>Account</h2><p id="account-state">Offline</p></div><button id="disconnect" data-action hidden>Disconnect</button></div>
+          <div class="card-head">
+            <div>
+              <h2>Account</h2>
+              <p id="account-state">Offline</p>
+            </div>
+            <button id="disconnect" data-action hidden>Disconnect</button>
+          </div>
           <div class="card-body">
-            <button id="connect" class="primary" data-action hidden>Connect saved session</button>
-            <button id="new-sign-in" data-action>Sign in with Telegram</button>
+            <div class="inline">
+              <button id="connect" class="primary" data-action hidden>Connect saved session</button>
+              <button id="new-sign-in" data-action>Sign in with Telegram</button>
+            </div>
             <form id="credentials" class="stack" autocomplete="off" hidden>
               <label>Telegram API ID<input id="api-id" type="number" min="1" max="2147483647" required></label>
               <label>Telegram API hash<input id="api-hash" type="password" minlength="32" maxlength="32" required></label>
@@ -86,41 +193,100 @@
             </form>
           </div>
         </div>
-        <div class="card"><div class="card-head"><div><h2>Storage channel</h2><p id="channel-state">A channel has not been created.</p></div><button id="create-channel" data-action>Create private channel</button></div></div>
-      </section>
-
-      <section id="settings" class="page" hidden>
-        <header class="heading"><div><h1>Drive settings</h1><p>Choose the Explorer letter and local cache limit.</p></div></header>
         <div class="card">
-          <div class="card-head"><div><h2>Local storage</h2><p id="data-path">D:\FerrumDrive\data</p></div></div>
-          <form id="preferences" class="card-body stack">
-            <div class="field-row"><label>Drive letter<select id="letter"></select></label><label>Encrypted read cache (MiB)<input id="cache-mib" required type="number" min="0" max="32768"></label></div>
-            <p class="hint">Set the cache to 0 to disable it. Download checkpoints are encrypted and kept separately until export completes.</p>
-            <button class="primary" data-action>Save settings</button>
-          </form>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Explorer bridge</h2><p>Use an approved WinFsp installation and a verified rclone executable.</p></div></div>
-          <div class="card-body stack">
-            <div class="inline"><button id="pick-bridge" data-action>Choose rclone.exe</button><span id="bridge-path">No executable selected</span></div>
-            <label>Verified rclone.exe SHA-256<input id="bridge-hash" spellcheck="false" maxlength="64" autocomplete="off" placeholder="64 hexadecimal characters"></label>
-            <p class="hint">FerrumDrive checks this digest before launch. See the setup guide for release verification.</p>
+          <div class="card-head">
+            <div>
+              <h2>Storage channel</h2>
+              <p id="channel-state">A channel has not been created.</p>
+            </div>
+            <button id="create-channel" data-action>Create private channel</button>
           </div>
         </div>
       </section>
 
-      <section id="recovery" class="page" hidden>
-        <header class="heading"><div><h1>Recovery</h1><p>Export an encrypted catalog or restore it into an empty vault.</p></div></header>
+      <section id="settings" class="page" hidden>
+        <header class="heading">
+          <div>
+            <h1>Drive settings</h1>
+            <p>Choose the Explorer letter and local cache limit.</p>
+          </div>
+        </header>
         <div class="card">
-          <div class="card-head"><div><h2>Recovery file</h2><p>Keep the recovery file and its passphrase separately.</p></div></div>
+          <div class="card-head">
+            <div>
+              <h2>Local storage</h2>
+              <p id="data-path">D:\FerrumDrive\data</p>
+            </div>
+          </div>
+          <form id="preferences" class="card-body stack">
+            <div class="field-row">
+              <label>Drive letter<select id="letter"></select></label>
+              <label>Encrypted read cache (MiB)<input id="cache-mib" required type="number" min="0" max="32768"></label>
+            </div>
+            <div class="toggle-stack">
+              <label class="check-row"><input id="opt-startup" type="checkbox"><span>Start with Windows (launch minimized to system tray)</span></label>
+              <label class="check-row"><input id="opt-automount" type="checkbox"><span>Automatically connect and mount drive on startup</span></label>
+              <label class="check-row"><input id="opt-autoreconnect" type="checkbox" checked><span>Automatically reconnect and resume sync after network interruptions</span></label>
+            </div>
+            <p class="hint">Closing the window keeps FerrumDrive running in the Windows system tray. Set cache to 0 to disable read caching.</p>
+            <div class="inline">
+              <button class="primary" data-action>Save settings</button>
+              <button id="quit-app" type="button">Quit FerrumDrive</button>
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Explorer bridge</h2>
+              <p>Use an approved WinFsp installation and a verified rclone executable.</p>
+            </div>
+          </div>
+          <form id="bridge-form" class="card-body stack" autocomplete="off">
+            <div class="inline">
+              <button id="pick-bridge" type="button" data-action>Choose rclone.exe</button>
+              <span id="bridge-path" class="subtle">No executable selected</span>
+            </div>
+            <label>Verified rclone.exe SHA-256<input id="bridge-hash" spellcheck="false" maxlength="64" autocomplete="off" placeholder="64 hexadecimal characters"></label>
+            <p class="hint">FerrumDrive verifies and saves this digest, and checks it again before launch. See the setup guide for release verification.</p>
+            <div class="inline">
+              <button id="save-bridge" class="primary" type="submit" data-action>Save bridge settings</button>
+              <button id="clear-bridge" type="button" data-action hidden>Clear</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="recovery" class="page" hidden>
+        <header class="heading">
+          <div>
+            <h1>Recovery</h1>
+            <p>Export an encrypted catalog or restore it into an empty vault.</p>
+          </div>
+        </header>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Recovery file</h2>
+              <p>Keep the recovery file and its passphrase separately.</p>
+            </div>
+          </div>
           <form id="recovery-form" class="card-body stack" autocomplete="off">
             <label>Recovery passphrase<input id="recovery-pass" type="password" minlength="16" maxlength="1024" required placeholder="At least 16 characters"></label>
-            <div class="inline"><button class="primary" value="export" data-action>Export recovery file</button><button value="import" data-action>Import recovery file</button></div>
+            <div class="inline">
+              <button class="primary" value="export" data-action>Export recovery file</button>
+              <button value="import" data-action>Import recovery file</button>
+            </div>
             <p class="hint">The recovery file contains the vault key and catalog. File chunks remain in Telegram.</p>
           </form>
         </div>
         <div class="card">
-          <div class="card-head"><div><h2>Restore channel access</h2><p>If a new session cannot open the recovered channel, use its private invite link while signed in as its owner.</p></div></div>
+          <div class="card-head">
+            <div>
+              <h2>Restore channel access</h2>
+              <p>If a new session cannot open the recovered channel, use its private invite link while signed in as its owner.</p>
+            </div>
+          </div>
           <form id="invite-form" class="card-body stack" autocomplete="off">
             <label>Private Telegram invite link<input id="invite" type="password" required placeholder="https://t.me/+…"></label>
             <button id="restore-channel" data-action>Verify channel access</button>
@@ -129,19 +295,132 @@
       </section>
 
       <dialog id="details-modal" class="details-dialog" aria-labelledby="details-title">
-        <div class="dialog-head"><span class="label">FILE DETAILS</span><form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close details"></button></form></div>
+        <div class="dialog-head">
+          <span class="label">MEDIA DETAILS</span>
+          <form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close details"></button></form>
+        </div>
         <div id="details-art"></div>
         <h2 id="details-title"></h2>
+        <div id="details-tags" class="details-tags"></div>
         <dl id="details-data"></dl>
+        <div class="details-folder-row">
+          <label for="details-folder">Folder</label>
+          <select id="details-folder"></select>
+        </div>
+        <div class="details-folder-row">
+          <label for="details-rename-input">Rename</label>
+          <input id="details-rename-input" type="text" maxlength="220">
+          <button id="details-rename-btn" type="button">Rename</button>
+        </div>
         <p id="details-note" class="subtle"></p>
-        <div class="inline"><button id="details-preview" class="primary" data-icon="play" hidden>Open local preview</button><button id="details-download" data-icon="download">Save copy</button></div>
+        <div class="inline details-actions">
+          <button id="details-preview" class="primary" data-icon="play" hidden>Play local copy</button>
+          <button id="details-download" data-icon="download">Save copy</button>
+          <button id="details-delete" class="ghost-btn danger-btn" type="button">Delete</button>
+        </div>
       </dialog>
+
+      <dialog id="folder-dialog" class="folder-dialog" aria-labelledby="folder-dialog-title">
+        <div class="dialog-head">
+          <span class="label">FOLDERS</span>
+          <form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close folders"></button></form>
+        </div>
+        <h2 id="folder-dialog-title">Manage folders</h2>
+        <p class="subtle">Organize vault files into virtual folders for faster browsing without altering your encrypted catalog.</p>
+        <form id="folder-create-form" class="inline folder-create-form">
+          <input id="folder-name-input" type="text" maxlength="40" placeholder="Folder name (e.g. Movies, Series, Backups)" required>
+          <button class="primary" type="submit">Create folder</button>
+        </form>
+        <div id="folder-manage-list" class="folder-manage-list"></div>
+      </dialog>
+
       <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
-        <div class="viewer-head"><h2 id="viewer-title"></h2><div class="inline"><button id="viewer-fullscreen" data-icon="fullscreen">Fullscreen</button><form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close viewer"></button></form></div></div>
-        <div id="viewer-stage"></div>
+        <div class="viewer-shell">
+          <div class="viewer-head">
+            <div class="viewer-title-wrap">
+              <h2 id="viewer-title"></h2>
+              <span id="viewer-badges" class="viewer-badges"></span>
+            </div>
+            <div class="inline">
+              <button id="viewer-download" class="ghost-btn" type="button" data-icon="download">Save copy</button>
+              <button id="viewer-minimize" class="ghost-btn" type="button" data-icon="minimize" title="Minimize to mini-player">Minimize</button>
+              <button id="viewer-fullscreen" class="ghost-btn" type="button" data-icon="fullscreen">Fullscreen</button>
+              <button id="viewer-close" class="icon-button" type="button" data-icon="close" aria-label="Close viewer"></button>
+            </div>
+          </div>
+
+          <div id="viewer-stage"></div>
+
+          <div id="player-controls" class="player-controls" hidden>
+            <div class="player-progress-wrap" id="player-progress-wrap">
+              <div class="player-buffer" id="player-buffer"></div>
+              <input id="player-seek" class="player-seek" type="range" min="0" max="1000" value="0" aria-label="Seek timeline">
+              <span id="player-seek-tip" class="player-seek-tip" hidden>0:00</span>
+            </div>
+            <div class="player-bar">
+              <div class="player-bar-left">
+                <button id="player-play" class="player-btn primary-icon" type="button" aria-label="Play or pause"></button>
+                <button id="player-back" class="player-btn" type="button" title="Back 10s (J)" aria-label="Rewind 10 seconds"></button>
+                <button id="player-fwd" class="player-btn" type="button" title="Forward 10s (L)" aria-label="Forward 10 seconds"></button>
+                <button id="player-prev" class="player-btn" type="button" title="Previous video" aria-label="Previous video"></button>
+                <button id="player-next" class="player-btn" type="button" title="Next video" aria-label="Next video"></button>
+                <div class="player-volume-wrap">
+                  <button id="player-mute" class="player-btn" type="button" title="Mute (M)" aria-label="Toggle mute"></button>
+                  <input id="player-volume" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume">
+                </div>
+                <span id="player-time" class="player-time">0:00 / 0:00</span>
+              </div>
+              <div class="player-bar-right">
+                <select id="player-speed" class="player-speed" aria-label="Playback speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+                <button id="player-pip" class="player-btn" type="button" title="Picture-in-Picture" aria-label="Picture in picture"></button>
+              </div>
+            </div>
+          </div>
+
+          <div id="photo-controls" class="photo-controls" hidden>
+            <button id="photo-prev" type="button" data-icon="prev">Previous</button>
+            <button id="photo-zoom" type="button" data-icon="search">Actual size</button>
+            <button id="photo-next" type="button" data-icon="next">Next</button>
+          </div>
+        </div>
       </dialog>
+
+      <div id="mini-player" class="mini-player" hidden aria-label="Mini player">
+        <div id="mini-thumb" class="mini-thumb"></div>
+        <div class="mini-info">
+          <strong id="mini-title"></strong>
+          <small id="mini-sub"></small>
+        </div>
+        <div class="mini-controls">
+          <button id="mini-prev" class="mini-btn" type="button" aria-label="Previous"></button>
+          <button id="mini-play" class="mini-btn mini-play" type="button" aria-label="Play or pause"></button>
+          <button id="mini-next" class="mini-btn" type="button" aria-label="Next"></button>
+        </div>
+        <div class="mini-progress-block">
+          <input id="mini-seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+          <span id="mini-time" class="mini-time">0:00 / 0:00</span>
+        </div>
+        <button id="mini-mute" class="mini-btn" type="button" aria-label="Mute"></button>
+        <button id="mini-expand" class="mini-btn" type="button" title="Expand player" aria-label="Expand cinema player"></button>
+        <button id="mini-close" class="mini-btn" type="button" title="Close player" aria-label="Close mini player"></button>
+      </div>
+
       <input id="preview-input" type="file" hidden>
-      <button id="transfer-float" class="transfer-float" data-icon="transfer" hidden><span id="float-label"></span><span data-icon="arrow"></span></button>      <dialog id="cancel-transfer-dialog" aria-labelledby="cancel-transfer-title">
+      <input id="folder-scan-input" type="file" webkitdirectory multiple hidden>
+
+      <button id="transfer-float" class="transfer-float" data-icon="transfer" hidden>
+        <span id="float-label"></span>
+        <span data-icon="arrow"></span>
+      </button>
+
+      <dialog id="cancel-transfer-dialog" aria-labelledby="cancel-transfer-title">
         <form method="dialog">
           <h2 id="cancel-transfer-title">Cancel transfer?</h2>
           <p id="cancel-transfer-detail"></p>
@@ -150,14 +429,19 @@
             <button value="discard">Cancel and discard staging</button>
           </div>
         </form>
-      </dialog>      <div id="feedback" class="feedback" role="status" aria-live="polite" hidden><span id="feedback-text"></span><progress id="progress" max="100" aria-label="Transfer progress" hidden></progress></div>
+      </dialog>
+
+      <div id="feedback" class="feedback" role="status" aria-live="polite" hidden>
+        <span id="feedback-text"></span>
+        <progress id="progress" max="100" aria-label="Transfer progress" hidden></progress>
+      </div>
     </div>
-    <footer><span id="footer-status">Local encryption active</span><span>Based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic</span></footer>
+
+    <footer>
+      <span id="footer-status">Local encryption active</span>
+      <span>Based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic</span>
+    </footer>
   </main>
 </div>
 </body>
 </html>
-
-
-
-

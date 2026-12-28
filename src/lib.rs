@@ -7,6 +7,8 @@ pub mod telegram;
 
 #[cfg(all(windows, feature = "telegram"))]
 pub mod drive;
+#[cfg(all(windows, feature = "telegram"))]
+pub mod sync;
 
 #[cfg(all(windows, feature = "telegram"))]
 pub mod transfer_io;

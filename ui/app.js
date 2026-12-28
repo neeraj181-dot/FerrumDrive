@@ -16,19 +16,62 @@ function size(bytes) {
   return `${unit ? value.toFixed(value < 10 ? 1 : 0) : value} ${units[unit]}`;
 }
 
-function navigate(id) {
+const pageTitles = {
+  vault: "Cinema Home",
+  library: "File Manager",
+  transfers: "Transfers",
+  connection: "Telegram",
+  settings: "Drive Settings",
+  recovery: "Recovery",
+};
+
+function syncNavActive() {
+  for (const tab of document.querySelectorAll(".rail nav .nav")) {
+    let active = false;
+    if (tab.dataset.page) {
+      if (tab.dataset.page === "library" && gallery.page === "library") {
+        active = !["Videos", "Photos", "Recent"].includes(gallery.category);
+      } else {
+        active = tab.dataset.page === gallery.page;
+      }
+    } else if (tab.dataset.navCategory) {
+      active = gallery.page === "library" && gallery.category === tab.dataset.navCategory;
+    }
+    tab.classList.toggle("here", active);
+    if (active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
+
+function navigate(id, keepSearch = false) {
   gallery.page = id;
-  if (id === "vault") el("vault-search").value = "";
+  if (id === "vault" && !keepSearch) el("vault-search").value = "";
+  el("topbar-section").textContent = pageTitles[id] || "FerrumDrive";
   syncTransferIndicator();
   renderLibrary();
   for (const section of document.querySelectorAll(".page")) section.hidden = section.id !== id;
-  for (const tab of document.querySelectorAll("[data-page]")) {
-    const active = tab.dataset.page === id;
-    tab.classList.toggle("here", active);
-    if (active) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");
-  }
+  syncNavActive();
 }
-for (const button of document.querySelectorAll("[data-page]")) button.addEventListener("click", () => navigate(button.dataset.page));
+
+for (const button of document.querySelectorAll("[data-page]")) {
+  button.addEventListener("click", () => {
+    if (button.dataset.page === "library") {
+      gallery.category = "All";
+      gallery.folderFilter = "ALL";
+    }
+    navigate(button.dataset.page);
+  });
+}
+
+for (const button of document.querySelectorAll("[data-nav-category]")) {
+  button.addEventListener("click", () => {
+    el("vault-search").value = "";
+    gallery.category = button.dataset.navCategory;
+    gallery.folderFilter = "ALL";
+    gallery.limit = 72;
+    navigate("library");
+  });
+}
 
 function feedback(message, error = false, progress = false) {
   el("feedback").hidden = !message;
@@ -62,6 +105,11 @@ function availability() {
   el("restore-channel").disabled = !connectedVault;
   el("new-sign-in").disabled = !!state.mounted;
   el("preferences").querySelector("button").disabled = !!state.mounted;
+  el("pick-bridge").disabled = !!state.mounted;
+  el("bridge-hash").disabled = !!state.mounted;
+  el("save-bridge").disabled = !!state.mounted;
+  el("clear-bridge").disabled = !!state.mounted;
+  el("clear-bridge").hidden = !(model.bridge || el("bridge-hash").value.trim() || state.settings.bridge_path);
   el("invite-form").querySelector("input").disabled = !connectedVault;
 
 }
@@ -71,14 +119,29 @@ function render(populateSettings = false) {
   if (!state) { availability(); return; }
   el("drive-letter").textContent = `${state.settings.letter}:`;
   el("drive-state").textContent = state.mounted ? "Mounted" : "Unmounted";
-  el("drive-detail").textContent = state.mounted ? `Read-only Explorer drive on ${state.mounted}:`
-    : state.online && state.channel ? "Ready for Explorer browsing and downloads." : "Connect your private channel to mount.";
+  el("drive-detail").textContent = state.mounted ? `Read/Write Explorer SSD on ${state.mounted}:`
+    : state.online && state.channel ? "Ready for Explorer browsing, reading, and writing." : "Connect your private channel to mount.";
   el("mount").hidden = Boolean(state.mounted);
   el("explorer").hidden = !state.mounted;
   el("unmount").hidden = !state.mounted;
+  el("topbar-storage").classList.toggle("mounted", Boolean(state.mounted));
+  el("topbar-storage-label").textContent = state.mounted
+    ? `Mounted ${state.mounted}:`
+    : `Drive ${state.settings.letter}:`;
+  const syncPill = el("sync-pill");
+  if (state.reconnecting) {
+    syncPill.hidden = false;
+    syncPill.textContent = "Reconnecting…";
+  } else if (state.sync_pending > 0) {
+    syncPill.hidden = false;
+    syncPill.textContent = `Syncing ${state.sync_pending}`;
+  } else {
+    syncPill.hidden = true;
+    syncPill.textContent = "";
+  }
   el("footer-status").textContent = `Encrypted cache limit · ${size(state.settings.cache_mib * 1024 * 1024)}`;
   el("rail-dot").classList.toggle("on", state.online);
-  el("rail-status").textContent = state.online ? "Telegram connected" : "Offline";
+  el("rail-status").textContent = state.online ? "Telegram connected" : state.reconnecting ? "Reconnecting…" : "Offline";
   el("data-path").textContent = state.root;
   el("account-state").textContent = state.online ? "Telegram connected" : state.session ? "Saved session is available" : "Offline";
   el("connect").hidden = !state.session || state.online;
@@ -87,9 +150,15 @@ function render(populateSettings = false) {
   if (populateSettings) {
     el("letter").value = state.settings.letter;
     el("cache-mib").value = String(state.settings.cache_mib);
+    el("opt-startup").checked = Boolean(state.settings.start_with_windows ?? state.startup_registered);
+    el("opt-automount").checked = Boolean(state.settings.auto_mount);
+    el("opt-autoreconnect").checked = state.settings.auto_reconnect !== false;
+    model.bridge = state.settings.bridge_path || null;
+    el("bridge-path").textContent = model.bridge || "No executable selected";
+    el("bridge-hash").value = state.settings.bridge_hash || "";
   }
 
-  updateLibrary(state.files);
+  updateLibrary(state.files, state.folders);
   if (gallery.page === "vault") drawHome();
   availability();
 }
@@ -98,14 +167,14 @@ async function refresh(populate = false) {
   model.snapshot = await tauri.core.invoke("status");
   render(populate);
 }
-async function work(pending, callback, success, progress = false) {
+async function work(pending, callback, success, progress = false, populate = false) {
   if (model.working) return;
   model.working = true;
   availability();
   if (pending) feedback(pending, false, progress);
   try {
     const result = await callback();
-    await refresh();
+    await refresh(populate);
     if (result !== false && success) feedback(success); else feedback("");
   } catch (error) {
     feedback(String(error), true);
@@ -275,6 +344,12 @@ if (!tauri) {
     el("letter").append(option);
   }
   el("upload").addEventListener("click", upload);
+  el("topbar-storage").addEventListener("click", () => {
+    const state = model.snapshot;
+    if (state?.mounted) el("explorer").click();
+    else if (state?.online && state?.channel && model.bridge && /^[0-9a-f]{64}$/i.test(el("bridge-hash").value.trim())) el("mount").click();
+    else navigate("settings");
+  });
 
   el("new-sign-in").addEventListener("click", () => authentication("credentials"));
   el("credentials").addEventListener("submit", (event) => {
@@ -311,14 +386,15 @@ if (!tauri) {
   simple("explorer", "open_explorer", "Opening Explorer…", "Explorer opened.");
   simple("unmount", "unmount_drive", "Unmounting drive…", "Drive unmounted.");
   el("mount").addEventListener("click", () => {
-    if (!model.bridge || !/^[0-9a-f]{64}$/i.test(el("bridge-hash").value.trim())) {
+    const digest = el("bridge-hash").value.trim();
+    if (!model.bridge || !/^[0-9a-f]{64}$/i.test(digest)) {
       navigate("settings");
       feedback("Choose the reviewed rclone.exe and enter its verified SHA-256.", true);
       return;
     }
     work("Starting the verified Explorer bridge…", () => tauri.core.invoke("mount_drive", {
-      helper: model.bridge, digest: el("bridge-hash").value,
-    }), "Explorer drive mounted.");
+      helper: model.bridge, digest,
+    }), "Explorer drive mounted.", false, true);
   });
   el("pick-bridge").addEventListener("click", () => work("", async () => {
     const path = await tauri.dialog.open({ title: "Choose the reviewed rclone.exe", filters: [{ name: "Windows executable", extensions: ["exe"] }] });
@@ -326,12 +402,44 @@ if (!tauri) {
     model.bridge = path;
     el("bridge-path").textContent = path;
     el("bridge-hash").value = "";
-  }, "Enter the SHA-256 of this executable."));
+    el("bridge-hash").focus();
+  }, "Enter the SHA-256 of this executable and click Save bridge settings."));
+  el("bridge-hash").addEventListener("input", () => availability());
+  el("bridge-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const digest = el("bridge-hash").value.trim();
+    if (!model.bridge) {
+      feedback("Choose rclone.exe before saving Explorer bridge settings.", true);
+      return;
+    }
+    if (!/^[0-9a-f]{64}$/i.test(digest)) {
+      feedback("Enter a valid 64-character hexadecimal SHA-256 digest for rclone.exe.", true);
+      el("bridge-hash").focus();
+      return;
+    }
+    work("Verifying and saving Explorer bridge settings…", () => tauri.core.invoke("bridge_settings", {
+      helper: model.bridge, digest,
+    }), "Explorer bridge settings verified and saved.", false, true);
+  });
+  el("clear-bridge").addEventListener("click", () => {
+    work("Clearing Explorer bridge settings…", () => tauri.core.invoke("bridge_settings", {
+      helper: null, digest: null,
+    }), "Explorer bridge settings cleared.", false, true);
+  });
   el("preferences").addEventListener("submit", (event) => {
     event.preventDefault();
     work("Saving drive settings…", () => tauri.core.invoke("preferences", {
-      settings: { letter: el("letter").value, cache_mib: el("cache-mib").valueAsNumber },
-    }), "Drive settings saved.");
+      settings: {
+        letter: el("letter").value,
+        cache_mib: el("cache-mib").valueAsNumber,
+        start_with_windows: el("opt-startup").checked,
+        auto_mount: el("opt-automount").checked,
+        auto_reconnect: el("opt-autoreconnect").checked,
+      },
+    }), "Drive settings saved.", false, true);
+  });
+  el("quit-app").addEventListener("click", () => {
+    tauri.core.invoke("quit_app").catch((error) => feedback(String(error), true));
   });
   el("recovery-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -370,6 +478,11 @@ if (!tauri) {
     if (Array.isArray(payload.paths)) void uploadPaths(payload.paths);
   }).catch((error) => feedback(String(error), true));
   setInterval(() => { if (!document.hidden) void pollTransfers().catch((error) => feedback(String(error), true)); }, 400);
+  setInterval(() => {
+    if (!document.hidden && !model.working && (model.snapshot?.mounted || model.snapshot?.sync_pending > 0 || model.snapshot?.reconnecting)) {
+      void refresh(false).catch(() => {});
+    }
+  }, 3000);
   refresh(true).catch((error) => feedback(String(error), true));
 }
 

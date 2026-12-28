@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use ferrumdrive::{
-    drive::{DirectoryView, Drive},
-    storage::{self, Entry},
+    drive::{Drive, verify_bridge_executable},
+    storage,
+    sync::{self, VfsFile, VfsView, WriteStage},
     transfer_io,
     transfers::{Job, Phase, Transfers},
     windows,
@@ -17,10 +18,8 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
-    io::Read,
     os::windows::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
@@ -86,33 +85,8 @@ impl Mount {
         digest: &str,
     ) -> Result<Self> {
         windows::free_letter(letter)?;
-        ensure!(
-            helper
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("rclone.exe")),
-            "Select the reviewed rclone.exe"
-        );
-        ensure!(
-            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Enter the verified SHA-256 of rclone.exe"
-        );
-        let helper = helper.canonicalize()?;
-        // Deny writes and replacement while hashing and launching the same file.
-        use std::os::windows::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&helper)?;
-        let mut file = file.take(128 * 1024 * 1024 + 1);
-        let mut hash = Sha256::new();
-        let total = std::io::copy(&mut file, &mut hash)?;
-        ensure!(total <= 128 * 1024 * 1024, "Bridge executable is too large");
-        ensure!(
-            storage::hex(&hash.finalize()).eq_ignore_ascii_case(digest),
-            "rclone.exe does not match its reviewed SHA-256"
-        );
-        let (root, directory, remote, channel) = {
+        let (helper, _, _, file) = verify_bridge_executable(helper, digest)?;
+        let (root, vfs, remote, channel) = {
             let drive = tokio::time::timeout(Duration::from_secs(2), drive.lock())
                 .await
                 .context("The vault is busy")?;
@@ -123,7 +97,7 @@ impl Mount {
                 .context("Create or restore your dedicated private channel first")?;
             (
                 drive.root.clone(),
-                drive.directory.clone(),
+                drive.vfs.clone(),
                 drive.connected_session()?.clone(),
                 channel,
             )
@@ -132,6 +106,8 @@ impl Mount {
             .await
             .context("Telegram channel verification timed out")??;
         drop(remote);
+        let rclone_cache = root.join("rclone-vfs");
+        std::fs::create_dir_all(&rclone_cache)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
         let token = Arc::new(storage::hex(&storage::random::<32>()?));
@@ -140,7 +116,7 @@ impl Mount {
         let server_transfers = transfers.clone();
         let server = tokio::spawn(async move {
             let transfers = server_transfers;
-            let permits = Arc::new(Semaphore::new(32));
+            let permits = Arc::new(Semaphore::new(48));
             loop {
                 let (stream, _) = match listener.accept().await {
                     Ok(value) => value,
@@ -151,7 +127,7 @@ impl Mount {
                 };
                 let drive = drive.clone();
                 let token = server_token.clone();
-                let directory = directory.clone();
+                let vfs = vfs.clone();
                 let transfers = transfers.clone();
                 let mut closing = closing.clone();
                 tokio::spawn(async move {
@@ -159,19 +135,18 @@ impl Mount {
                     let connection = http1::Builder::new()
                         .keep_alive(false)
                         .timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(4))
-                        .max_buf_size(16384)
+                        .header_read_timeout(Duration::from_secs(5))
+                        .max_buf_size(32768)
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(move |request| {
                                 let drive = drive.clone();
                                 let token = token.clone();
-                                let directory = directory.clone();
+                                let vfs = vfs.clone();
                                 let transfers = transfers.clone();
                                 async move {
                                     Ok::<_, Infallible>(
-                                        response(request, drive, directory, &token, transfers)
-                                            .await,
+                                        response(request, drive, vfs, &token, transfers).await,
                                     )
                                 }
                             }),
@@ -210,24 +185,26 @@ impl Mount {
                 &format!("{letter}:"),
                 "--config",
                 "NUL",
-                "--read-only",
-                "--contimeout",
-                "3s",
-                "--timeout",
-                "15s",
-                "--low-level-retries",
-                "1",
-                "--retries",
-                "1",
-                "--buffer-size",
-                "0",
-                "--vfs-read-chunk-size",
-                "0",
-                "--no-modtime",
+                "--cache-dir",
+                &rclone_cache.to_string_lossy(),
                 "--vfs-cache-mode",
-                "off",
+                "writes",
+                "--vfs-write-back",
+                "500ms",
+                "--vfs-cache-max-age",
+                "10m",
+                "--vfs-cache-poll-interval",
+                "30s",
                 "--dir-cache-time",
+                "2s",
+                "--contimeout",
                 "5s",
+                "--timeout",
+                "30s",
+                "--low-level-retries",
+                "2",
+                "--retries",
+                "2",
                 "--volname",
                 "FerrumDrive",
                 "--log-level",
@@ -253,7 +230,7 @@ impl Mount {
             clients,
             transfers,
         };
-        for _ in 0..40 {
+        for _ in 0..48 {
             tokio::time::sleep(Duration::from_millis(250)).await;
             ensure!(
                 mount.running(),
@@ -282,21 +259,38 @@ fn full(bytes: impl Into<Bytes>) -> Body {
         .map_err(|never| match never {})
         .boxed_unsync()
 }
+
 fn empty(status: StatusCode) -> Response<Body> {
     Response::builder()
         .status(status)
         .body(full(Bytes::new()))
         .unwrap()
 }
-fn href(token: &str, entry: Option<&Entry>) -> String {
-    match entry {
-        Some(entry) => format!(
-            "/{token}/{}",
-            utf8_percent_encode(&entry.name, NON_ALPHANUMERIC)
-        ),
-        None => format!("/{token}/"),
+
+fn text_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(full(msg))
+        .unwrap()
+}
+
+fn encode_segment(seg: &str) -> String {
+    utf8_percent_encode(seg, NON_ALPHANUMERIC).to_string()
+}
+
+fn href_path(token: &str, rel_path: &str, is_dir: bool) -> String {
+    if rel_path.is_empty() {
+        return format!("/{token}/");
+    }
+    let encoded: Vec<String> = rel_path.split('/').map(encode_segment).collect();
+    if is_dir {
+        format!("/{token}/{}/", encoded.join("/"))
+    } else {
+        format!("/{token}/{}", encoded.join("/"))
     }
 }
+
 fn xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -305,45 +299,81 @@ fn xml(value: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
-fn property(token: &str, entry: Option<&Entry>) -> String {
-    let path = href(token, entry);
-    let (name, resource, meta) = if let Some(entry) = entry {
-        (
-            xml(&entry.name),
-            "",
-            format!(
-                "<D:getcontentlength>{}</D:getcontentlength><D:getcontenttype>application/octet-stream</D:getcontenttype><D:getetag>&quot;{}&quot;</D:getetag>",
-                entry.size,
-                storage::hex(&entry.sha256)
-            ),
-        )
+
+fn format_http_date(unix_secs: u64) -> String {
+    let days = (unix_secs / 86400) as i64;
+    let rem = unix_secs % 86400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days.rem_euclid(7)) as usize];
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize];
+    format!("{weekday}, {d:02} {month} {year:04} {hour:02}:{minute:02}:{second:02} GMT")
+}
+
+fn prop_folder(token: &str, folder_path: &str) -> String {
+    let href = href_path(token, folder_path, true);
+    let name = folder_path
+        .rsplit_once('/')
+        .map(|(_, n)| n)
+        .unwrap_or(folder_path);
+    let display = if name.is_empty() {
+        String::from("FerrumDrive")
     } else {
-        ("FerrumDrive".into(), "<D:collection/>", String::new())
+        xml(name)
     };
     format!(
-        "<D:response><D:href>{path}</D:href><D:propstat><D:prop><D:displayname>{name}</D:displayname><D:resourcetype>{resource}</D:resourcetype>{meta}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:displayname>{display}</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     )
 }
 
-fn byte_range(value: Option<&str>, size: u64) -> std::result::Result<(u64, u64, StatusCode), ()> {
-    let Some(value) = value else {
+fn prop_file(token: &str, file: &VfsFile) -> String {
+    let entry = &file.entry;
+    let href = href_path(token, &entry.rel_path(), false);
+    let modified = if entry.modified > 0 {
+        format!(
+            "<D:getlastmodified>{}</D:getlastmodified>",
+            format_http_date(entry.modified)
+        )
+    } else {
+        String::new()
+    };
+    let etag = format!("{}-{}", storage::hex(&entry.sha256), entry.revision);
+    format!(
+        "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getcontenttype>application/octet-stream</D:getcontenttype><D:getetag>&quot;{etag}&quot;</D:getetag>{modified}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+        xml(&entry.name),
+        entry.size
+    )
+}
+
+fn byte_range(header: Option<&str>, size: u64) -> std::result::Result<(u64, u64, StatusCode), ()> {
+    let Some(header) = header else {
         return Ok((0, size, StatusCode::OK));
     };
-    let value = value.strip_prefix("bytes=").ok_or(())?;
-    let (start, end) = value.split_once('-').ok_or(())?;
-    if size == 0 {
+    let spec = header.trim().strip_prefix("bytes=").ok_or(())?;
+    if spec.contains(',') {
         return Err(());
     }
+    let (start, end) = spec.split_once('-').ok_or(())?;
     if start.is_empty() {
         let suffix = end.parse::<u64>().map_err(|_| ())?;
-        if suffix == 0 {
+        if suffix == 0 || size == 0 {
             return Err(());
         }
-        return Ok((
-            size.saturating_sub(suffix),
-            size,
-            StatusCode::PARTIAL_CONTENT,
-        ));
+        return Ok((size.saturating_sub(suffix), size, StatusCode::PARTIAL_CONTENT));
     }
     let start = start.parse::<u64>().map_err(|_| ())?;
     let end = if end.is_empty() {
@@ -360,90 +390,229 @@ fn byte_range(value: Option<&str>, size: u64) -> std::result::Result<(u64, u64, 
     Ok((start, end, StatusCode::PARTIAL_CONTENT))
 }
 
-fn metadata(
-    method: &Method,
-    headers: &hyper::HeaderMap,
-    token: &str,
-    name: &str,
-    entries: &[Arc<Entry>],
-) -> std::result::Result<Arc<Entry>, Response<Body>> {
-    if *method == Method::OPTIONS {
-        return Err(Response::builder()
-            .header("DAV", "1")
-            .header(header::ALLOW, "OPTIONS, PROPFIND, GET, HEAD")
-            .body(full(Bytes::new()))
-            .unwrap());
+fn decode_dav_path(uri_path: &str, token: &str) -> Option<String> {
+    let mut parts = uri_path.splitn(3, '/');
+    if parts.next() != Some("") || parts.next() != Some(token) {
+        return None;
     }
-    let listing = method.as_str() == "PROPFIND";
-    if !listing && *method != Method::GET && *method != Method::HEAD {
-        return Err(Response::builder()
-            .status(StatusCode::METHOD_NOT_ALLOWED)
-            .header(header::ALLOW, "OPTIONS, PROPFIND, GET, HEAD")
-            .body(full("This mount is read-only. Upload in FerrumDrive."))
-            .unwrap());
+    let raw = parts.next().unwrap_or_default();
+    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+    let trimmed = decoded.trim_matches('/');
+    if trimmed.is_empty() {
+        return Some(String::new());
     }
-    let chosen = if name.is_empty() {
-        None
-    } else {
-        let normalized = name.to_uppercase();
-        entries
-            .iter()
-            .find(|entry| entry.name.to_uppercase() == normalized)
-    };
-    if !name.is_empty() && chosen.is_none() {
-        return Err(empty(StatusCode::NOT_FOUND));
-    }
-    if listing {
-        let depth = headers
-            .get("depth")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("0");
-        if depth != "0" && depth != "1" {
-            return Err(empty(StatusCode::FORBIDDEN));
-        }
-        let mut body =
-            String::from(r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#);
-        body.push_str(&property(token, chosen.map(Arc::as_ref)));
-        if chosen.is_none() && depth == "1" {
-            for file in entries {
-                body.push_str(&property(token, Some(file)));
-            }
-        }
-        body.push_str("</D:multistatus>");
-        return Err(Response::builder()
-            .status(207)
-            .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
-            .body(full(body))
-            .unwrap());
-    }
-    chosen
-        .cloned()
-        .ok_or_else(|| empty(StatusCode::METHOD_NOT_ALLOWED))
+    storage::normalize_folder(trimmed).ok()
 }
+
+fn parse_destination(headers: &hyper::HeaderMap, token: &str) -> Option<String> {
+    let raw = headers.get("destination")?.to_str().ok()?.trim();
+    let path_part = if let Some(idx) = raw.find("://") {
+        let rest = &raw[idx + 3..];
+        match rest.find('/') {
+            Some(slash) => &rest[slash..],
+            None => "/",
+        }
+    } else {
+        raw
+    };
+    let clean = path_part.split(['?', '#']).next().unwrap_or(path_part);
+    decode_dav_path(clean, token)
+}
+
 async fn response(
     request: Request<Incoming>,
     drive: Shared,
-    directory: DirectoryView,
+    vfs: VfsView,
     token: &str,
     transfers: Transfers,
 ) -> Response<Body> {
-    let mut parts = request.uri().path().splitn(3, '/');
-    if parts.next() != Some("") || parts.next() != Some(token) {
-        return empty(StatusCode::NOT_FOUND);
-    }
-    let raw = parts.next().unwrap_or_default();
-    let Ok(name) = percent_decode_str(raw).decode_utf8() else {
+    let Some(rel_path) = decode_dav_path(request.uri().path(), token) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    if name.contains(['/', '\\']) {
-        return empty(StatusCode::NOT_FOUND);
+
+    let method = request.method().clone();
+    match method {
+        Method::OPTIONS => {
+            return Response::builder()
+                .header("DAV", "1, 2")
+                .header(
+                    header::ALLOW,
+                    "OPTIONS, PROPFIND, PROPPATCH, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY",
+                )
+                .body(full(Bytes::new()))
+                .unwrap();
+        }
+        m if m.as_str() == "PROPFIND" => {
+            let depth = request
+                .headers()
+                .get("depth")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("0");
+            if depth != "0" && depth != "1" {
+                return empty(StatusCode::FORBIDDEN);
+            }
+            let tree = vfs.read().unwrap().clone();
+            if rel_path.is_empty() {
+                let mut body = String::from(
+                    r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+                );
+                body.push_str(&prop_folder(token, ""));
+                if depth == "1" {
+                    let (folders, files) = tree.list_dir("");
+                    for f in folders {
+                        body.push_str(&prop_folder(token, &f));
+                    }
+                    for file in &files {
+                        body.push_str(&prop_file(token, file));
+                    }
+                }
+                body.push_str("</D:multistatus>");
+                return Response::builder()
+                    .status(207)
+                    .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                    .body(full(body))
+                    .unwrap();
+            }
+            if tree.has_folder(&rel_path) {
+                let canonical_folder = tree
+                    .folders
+                    .iter()
+                    .find(|f| f.eq_ignore_ascii_case(&rel_path))
+                    .cloned()
+                    .unwrap_or(rel_path);
+                let mut body = String::from(
+                    r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+                );
+                body.push_str(&prop_folder(token, &canonical_folder));
+                if depth == "1" {
+                    let (folders, files) = tree.list_dir(&canonical_folder);
+                    for f in folders {
+                        body.push_str(&prop_folder(token, &f));
+                    }
+                    for file in &files {
+                        body.push_str(&prop_file(token, file));
+                    }
+                }
+                body.push_str("</D:multistatus>");
+                return Response::builder()
+                    .status(207)
+                    .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                    .body(full(body))
+                    .unwrap();
+            }
+            let Ok((folder, name)) = storage::split_rel_path(&rel_path) else {
+                return empty(StatusCode::NOT_FOUND);
+            };
+            let Some(file) = tree.get_file(&folder, &name) else {
+                return empty(StatusCode::NOT_FOUND);
+            };
+            let mut body = String::from(
+                r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+            );
+            body.push_str(&prop_file(token, file));
+            body.push_str("</D:multistatus>");
+            return Response::builder()
+                .status(207)
+                .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(full(body))
+                .unwrap();
+        }
+        m if m.as_str() == "PROPPATCH" => {
+            let href = href_path(token, &rel_path, false);
+            let body = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>{href}</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#
+            );
+            return Response::builder()
+                .status(207)
+                .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(full(body))
+                .unwrap();
+        }
+        m if m.as_str() == "MKCOL" => {
+            if rel_path.is_empty() {
+                return empty(StatusCode::METHOD_NOT_ALLOWED);
+            }
+            let mut guard = drive.lock().await;
+            return match guard.create_folder(&rel_path) {
+                Ok(true) => empty(StatusCode::CREATED),
+                Ok(false) => empty(StatusCode::METHOD_NOT_ALLOWED),
+                Err(err) => text_response(StatusCode::CONFLICT, format!("{err:#}")),
+            };
+        }
+        Method::DELETE => {
+            if rel_path.is_empty() {
+                return empty(StatusCode::METHOD_NOT_ALLOWED);
+            }
+            let mut guard = drive.lock().await;
+            return match guard.delete_path(&rel_path) {
+                Ok(true) => empty(StatusCode::NO_CONTENT),
+                Ok(false) => empty(StatusCode::NOT_FOUND),
+                Err(err) => text_response(StatusCode::CONFLICT, format!("{err:#}")),
+            };
+        }
+        m if m.as_str() == "MOVE" => {
+            let Some(dst_path) = parse_destination(request.headers(), token) else {
+                return empty(StatusCode::BAD_REQUEST);
+            };
+            let overwrite = request
+                .headers()
+                .get("overwrite")
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|v| !v.eq_ignore_ascii_case("F"));
+            let mut guard = drive.lock().await;
+            return match guard.rename_or_move(&rel_path, &dst_path, overwrite) {
+                Ok(true) => empty(StatusCode::NO_CONTENT),
+                Ok(false) => empty(StatusCode::CREATED),
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    let status = if msg.contains("does not exist") {
+                        StatusCode::NOT_FOUND
+                    } else if msg.contains("already exists") {
+                        StatusCode::PRECONDITION_FAILED
+                    } else {
+                        StatusCode::CONFLICT
+                    };
+                    text_response(status, msg)
+                }
+            };
+        }
+        m if m.as_str() == "COPY" => {
+            let Some(dst_path) = parse_destination(request.headers(), token) else {
+                return empty(StatusCode::BAD_REQUEST);
+            };
+            let overwrite = request
+                .headers()
+                .get("overwrite")
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|v| !v.eq_ignore_ascii_case("F"));
+            return handle_copy(drive, vfs, &rel_path, &dst_path, overwrite).await;
+        }
+        Method::PUT => {
+            return handle_put(request, drive, vfs, &rel_path).await;
+        }
+        Method::GET | Method::HEAD => {}
+        _ => {
+            return empty(StatusCode::METHOD_NOT_ALLOWED);
+        }
     }
-    let snapshot = directory.read().unwrap().clone();
-    let entry = match metadata(request.method(), request.headers(), token, &name, &snapshot) {
-        Ok(entry) => entry,
-        Err(response) => return response,
+
+    // GET / HEAD
+    if rel_path.is_empty() {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let tree = vfs.read().unwrap().clone();
+    if tree.has_folder(&rel_path) {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let Ok((folder, name)) = storage::split_rel_path(&rel_path) else {
+        return empty(StatusCode::NOT_FOUND);
     };
-    drop(snapshot);
+    let Some(vfs_file) = tree.get_file(&folder, &name).cloned() else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let entry = vfs_file.entry.clone();
+    drop(tree);
+
     let range = request.headers().get(header::RANGE);
     let parsed = match range {
         Some(value) => value
@@ -459,11 +628,13 @@ async fn response(
             .body(full(Bytes::new()))
             .unwrap();
     };
+    let etag = format!("{}-{}", storage::hex(&entry.sha256), entry.revision);
     let mut reply = Response::builder()
         .status(status)
         .header(header::CONTENT_LENGTH, end - start)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ETAG, format!("\"{etag}\""))
         .header(header::CACHE_CONTROL, "no-store");
     if status == StatusCode::PARTIAL_CONTENT {
         reply = reply.header(
@@ -471,9 +642,10 @@ async fn response(
             format!("bytes {start}-{}/{}", end - 1, entry.size),
         );
     }
-    if request.method() == Method::HEAD {
+    if method == Method::HEAD {
         return reply.body(full(Bytes::new())).unwrap();
     }
+
     let read_key = format!("read:{}:", entry.id);
     if transfers.cancelled_recently(&read_key) {
         return empty(StatusCode::FORBIDDEN);
@@ -481,7 +653,7 @@ async fn response(
     let mut job = match storage::random::<16>().and_then(|id| {
         transfers.start(
             format!("{read_key}{}", storage::hex(&id)),
-            entry.name.clone(),
+            entry.rel_path(),
             "download",
             "explorer",
             Some(end - start),
@@ -490,6 +662,45 @@ async fn response(
         Ok(job) => job,
         Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
+
+    if start == end {
+        if let Err(error) = job.commit(|| Ok(())).await {
+            let response = transfer_failure(&job);
+            job.finish_error(&error);
+            return response;
+        }
+        return reply.body(full(Bytes::new())).unwrap();
+    }
+
+    if let Some(stage_id) = vfs_file.stage_id {
+        let (root, key) = {
+            let guard = drive.lock().await;
+            (guard.root.clone(), guard.key.clone())
+        };
+        let provider = (root, key, stage_id, entry);
+        return reply
+            .body(explorer_body(
+                job,
+                start,
+                end,
+                provider,
+                |(root, key, stage_id, entry), _, index| {
+                    let root = root.clone();
+                    let key = key.clone();
+                    let stage_id = stage_id.clone();
+                    let entry = entry.clone();
+                    Box::pin(async move {
+                        tokio::task::spawn_blocking(move || {
+                            sync::read_staged_plaintext(&root, &key, &stage_id, &entry, index)
+                        })
+                        .await
+                        .context("Staged chunk read panicked")?
+                    })
+                },
+            ))
+            .unwrap();
+    }
+
     let authorized = async {
         job.gate(Phase::Preparing).await?;
         tokio::time::timeout(
@@ -508,14 +719,6 @@ async fn response(
             return response;
         }
     };
-    if start == end {
-        if let Err(error) = job.commit(|| Ok(())).await {
-            let response = transfer_failure(&job);
-            job.finish_error(&error);
-            return response;
-        }
-        return reply.body(full(Bytes::new())).unwrap();
-    }
     let provider = (drive, entry, channel);
     reply
         .body(explorer_body(
@@ -528,6 +731,182 @@ async fn response(
             },
         ))
         .unwrap()
+}
+
+async fn handle_put(
+    mut request: Request<Incoming>,
+    drive: Shared,
+    vfs: VfsView,
+    rel_path: &str,
+) -> Response<Body> {
+    if rel_path.is_empty() {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let Ok((folder, name)) = storage::split_rel_path(rel_path) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let tree = vfs.read().unwrap().clone();
+    if tree.has_folder(rel_path) {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if !folder.is_empty() && !tree.has_folder(&folder) {
+        return text_response(StatusCode::CONFLICT, "Parent folder does not exist");
+    }
+    let existed = tree.get_file(&folder, &name).is_some();
+    drop(tree);
+
+    let (root, key) = {
+        let guard = drive.lock().await;
+        (guard.root.clone(), guard.key.clone())
+    };
+    let mut stage = match WriteStage::create(&root, key, folder, name) {
+        Ok(stage) => stage,
+        Err(err) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+
+    let body = request.body_mut();
+    while let Some(frame_res) = body.frame().await {
+        match frame_res {
+            Ok(frame) => {
+                if let Some(data) = frame.data_ref() {
+                    if let Err(err) = stage.append(data) {
+                        return text_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("{err:#}"),
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                return text_response(StatusCode::BAD_REQUEST, format!("Upload stream failed: {err}"));
+            }
+        }
+    }
+
+    let (mut entry, stage_id) = match stage.finish() {
+        Ok(res) => res,
+        Err(err) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+
+    let mut guard = drive.lock().await;
+    if let Some(prev) = guard
+        .vfs
+        .read()
+        .unwrap()
+        .get_file(&entry.folder, &entry.name)
+    {
+        entry.revision = prev.entry.revision.saturating_add(1);
+    }
+    match guard.enqueue_write(entry, stage_id) {
+        Ok(_) => empty(if existed {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CREATED
+        }),
+        Err(err) => text_response(StatusCode::CONFLICT, format!("{err:#}")),
+    }
+}
+
+async fn handle_copy(
+    drive: Shared,
+    vfs: VfsView,
+    src_rel: &str,
+    dst_rel: &str,
+    overwrite: bool,
+) -> Response<Body> {
+    if src_rel.is_empty() || dst_rel.is_empty() {
+        return empty(StatusCode::BAD_REQUEST);
+    }
+    let tree = vfs.read().unwrap().clone();
+    if tree.has_folder(src_rel) {
+        return empty(StatusCode::NOT_IMPLEMENTED);
+    }
+    let Ok((src_folder, src_name)) = storage::split_rel_path(src_rel) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let Ok((dst_folder, dst_name)) = storage::split_rel_path(dst_rel) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(src_file) = tree.get_file(&src_folder, &src_name).cloned() else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    if tree.has_folder(dst_rel) {
+        return empty(StatusCode::CONFLICT);
+    }
+    let existed = tree.get_file(&dst_folder, &dst_name).is_some();
+    if existed && !overwrite {
+        return empty(StatusCode::PRECONDITION_FAILED);
+    }
+    drop(tree);
+
+    let (root, key, channel) = {
+        let guard = drive.lock().await;
+        (
+            guard.root.clone(),
+            guard.key.clone(),
+            guard.catalog.channel.clone(),
+        )
+    };
+    let mut stage = match WriteStage::create(&root, key.clone(), dst_folder, dst_name) {
+        Ok(s) => s,
+        Err(err) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+    for idx in 0..src_file.entry.parts.len() {
+        let chunk_res = if let Some(ref stage_id) = src_file.stage_id {
+            sync::read_staged_plaintext(&root, &key, stage_id, &src_file.entry, idx)
+        } else {
+            let cached = {
+                let guard = drive.lock().await;
+                guard.cache.read(&guard.key, &src_file.entry, idx)
+            };
+            if let Some(bytes) = cached {
+                Ok(bytes)
+            } else {
+                let Some(ref ch) = channel else {
+                    return text_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Connect Telegram to copy uncached cloud file",
+                    );
+                };
+                let remote = {
+                    let guard = drive.lock().await;
+                    match guard.connected_session() {
+                        Ok(r) => Arc::clone(r),
+                        Err(e) => return text_response(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+                    }
+                };
+                let part = &src_file.entry.parts[idx];
+                let Some(msg_id) = part.message else {
+                    return text_response(StatusCode::BAD_GATEWAY, "Source upload incomplete");
+                };
+                match remote.download(ch, msg_id, part.size as usize + 44).await {
+                    Ok(ct) => src_file.entry.decrypt(&key, idx, &ct),
+                    Err(e) => return text_response(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+                }
+            }
+        };
+        match chunk_res {
+            Ok(plain) => {
+                if let Err(err) = stage.append(&plain) {
+                    return text_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"));
+                }
+            }
+            Err(err) => return text_response(StatusCode::BAD_GATEWAY, format!("{err:#}")),
+        }
+    }
+    let (entry, stage_id) = match stage.finish() {
+        Ok(res) => res,
+        Err(err) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+    let mut guard = drive.lock().await;
+    match guard.enqueue_write(entry, stage_id) {
+        Ok(_) => empty(if existed {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CREATED
+        }),
+        Err(err) => text_response(StatusCode::CONFLICT, format!("{err:#}")),
+    }
 }
 
 fn transfer_failure(job: &Job) -> Response<Body> {
@@ -570,7 +949,7 @@ fn explorer_body<T: Send + Sync + 'static>(
                     let index = (position / storage::CHUNK as u64) as usize;
                     let offset = (position % storage::CHUNK as u64) as usize;
                     let chunk = tokio::time::timeout(
-                        Duration::from_secs(10),
+                        Duration::from_secs(15),
                         job.run(fetch(&provider, &job, index)),
                     )
                     .await
@@ -609,6 +988,7 @@ fn explorer_body<T: Send + Sync + 'static>(
     );
     StreamBody::new(stream).boxed_unsync()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,7 +1088,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod stability_tests {
+mod rw_tests {
     use super::*;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -716,23 +1096,29 @@ mod stability_tests {
         time::timeout,
     };
 
-    async fn request(
+    async fn http_req(
         address: std::net::SocketAddr,
         method: &str,
         path: &str,
-        extra: &str,
-    ) -> Result<String> {
+        headers: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>> {
         let mut stream = TcpStream::connect(address).await?;
-        stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n").as_bytes()).await?;
-        let mut response = String::new();
-        timeout(Duration::from_secs(2), stream.read_to_string(&mut response)).await??;
-        Ok(response)
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await?;
+        stream.write_all(body).await?;
+        let mut resp = Vec::new();
+        timeout(Duration::from_secs(3), stream.read_to_end(&mut resp)).await??;
+        Ok(resp)
     }
 
     #[tokio::test]
-    async fn mount_stability_metadata_ignores_busy_vault_and_rejects_put() -> Result<()> {
+    async fn full_rw_webdav_folders_rename_delete_and_restart_recovery() -> Result<()> {
         let root = std::env::current_dir()?.join("target-lld").join(format!(
-            "dav-test-{}",
+            "dav-rw-{}",
             storage::hex(&storage::random::<16>()?)
         ));
         struct Cleanup(std::path::PathBuf);
@@ -742,61 +1128,115 @@ mod stability_tests {
             }
         }
         let _cleanup = Cleanup(root.clone());
-        let drive = Arc::new(Mutex::new(Drive::new(root)?));
-        let lock = drive.lock().await;
-        let snapshot = lock.directory.clone();
-        *snapshot.write().unwrap() = Arc::new(vec![Arc::new(Entry {
-            name: "A & B.txt".into(),
-            size: 7,
-            sha256: [42; 32],
-            id: "dummy".into(),
-            parts: Vec::new(),
-        })]);
+
+        let drive = Arc::new(Mutex::new(Drive::new(root.clone())?));
+        let vfs = drive.lock().await.vfs.clone();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
         let fixture = drive.clone();
+        let vfs_clone = vfs.clone();
         let server = tokio::spawn(async move {
-            for _ in 0..4 {
-                let (tcp, _) = listener.accept().await?;
-                http1::Builder::new()
-                    .keep_alive(false)
-                    .serve_connection(
-                        TokioIo::new(tcp),
-                        service_fn(|request| async {
-                            Ok::<_, Infallible>(
-                                response(
-                                    request,
-                                    fixture.clone(),
-                                    snapshot.clone(),
-                                    "dummy",
-                                    Transfers::default(),
-                                )
-                                .await,
-                            )
-                        }),
-                    )
-                    .await?;
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let fixture = fixture.clone();
+                let vfs = vfs_clone.clone();
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(
+                            TokioIo::new(tcp),
+                            service_fn(move |request| {
+                                let fixture = fixture.clone();
+                                let vfs = vfs.clone();
+                                async move {
+                                    Ok::<_, Infallible>(
+                                        response(
+                                            request,
+                                            fixture,
+                                            vfs,
+                                            "tok",
+                                            Transfers::default(),
+                                        )
+                                        .await,
+                                    )
+                                }
+                            }),
+                        )
+                        .await;
+                });
             }
-            Ok::<_, anyhow::Error>(())
         });
-        let root_only = request(address, "PROPFIND", "/dummy/", "Depth: 0\r\n").await?;
-        assert!(
-            root_only.starts_with("HTTP/1.1 207")
-                && root_only.contains("collection")
-                && !root_only.contains("A &amp; B")
-        );
-        let listing = request(address, "PROPFIND", "/dummy/", "Depth: 1\r\n").await?;
-        assert!(
-            listing.starts_with("HTTP/1.1 207")
-                && listing.contains("/dummy/A%20%26%20B%2Etxt")
-                && listing.contains("A &amp; B.txt")
-        );
-        let head = request(address, "HEAD", "/dummy/a%20%26%20b.txt", "").await?;
-        assert!(head.starts_with("HTTP/1.1 200") && head.contains("content-length: 7"));
-        let put = request(address, "PUT", "/dummy/new.txt", "Content-Length: 0\r\n").await?;
-        assert!(put.starts_with("HTTP/1.1 405"));
-        server.await??;
-        assert!(lock.catalog.files.is_empty());
+
+        // 1. Create folder via MKCOL
+        let mk = http_req(address, "MKCOL", "/tok/Projects", "", b"").await?;
+        assert!(mk.starts_with(b"HTTP/1.1 201"));
+
+        // 2. Write file via PUT (writes to encrypted write-cache even when Telegram is offline)
+        let payload = b"FerrumDrive R/W SSD test payload 0123456789".repeat(4096);
+        let put = http_req(address, "PUT", "/tok/Projects/note.txt", "", &payload).await?;
+        assert!(put.starts_with(b"HTTP/1.1 201"));
+
+        // 3. PROPFIND depth 1 sees folder and file immediately
+        let list = http_req(address, "PROPFIND", "/tok/Projects/", "Depth: 1\r\n", b"").await?;
+        let list_str = String::from_utf8_lossy(&list);
+        assert!(list_str.contains("note.txt") && list_str.contains(&format!("<D:getcontentlength>{}</D:getcontentlength>", payload.len())));
+
+        // 4. GET reads exact plaintext back from encrypted write-cache
+        let got = http_req(address, "GET", "/tok/Projects/note.txt", "", b"").await?;
+        let hdr_end = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert!(got.starts_with(b"HTTP/1.1 200"));
+        assert_eq!(&got[hdr_end..], payload.as_slice());
+
+        // 5. MOVE renames file while queued
+        let mv = http_req(
+            address,
+            "MOVE",
+            "/tok/Projects/note.txt",
+            "Destination: http://localhost/tok/Projects/final.txt\r\nOverwrite: T\r\n",
+            b"",
+        )
+        .await?;
+        assert!(mv.starts_with(b"HTTP/1.1 201"));
+
+        // 6. COPY duplicates file inside drive
+        let cp = http_req(
+            address,
+            "COPY",
+            "/tok/Projects/final.txt",
+            "Destination: http://localhost/tok/Projects/copy.txt\r\nOverwrite: T\r\n",
+            b"",
+        )
+        .await?;
+        assert!(cp.starts_with(b"HTTP/1.1 201"));
+
+        server.abort();
+        let _ = server.await;
+        for _ in 0..50 {
+            if Arc::strong_count(&drive) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(vfs);
+        drop(drive);
+
+        // 7. Simulate app restart: Drive::new recovers pending SyncQueue + VfsTree intact!
+        let restarted = Arc::new(Mutex::new(Drive::new(root.clone())?));
+        {
+            let mut guard = restarted.lock().await;
+            assert_eq!(guard.sync_queue.len(), 2);
+            let tree = guard.vfs.read().unwrap().clone();
+            assert!(tree.has_folder("Projects"));
+            assert!(tree.get_file("Projects", "final.txt").is_some());
+            assert!(tree.get_file("Projects", "copy.txt").is_some());
+
+            // 8. Recursive folder DELETE removes folder, files, and staging files
+            assert!(guard.delete_path("Projects")?);
+            assert!(guard.sync_queue.is_empty());
+            assert!(!guard.vfs.read().unwrap().has_folder("Projects"));
+        }
         Ok(())
     }
 
@@ -844,118 +1284,129 @@ mod stability_tests {
         assert_eq!(transfers.list()[0].phase, Phase::Cancelled);
         Ok(())
     }
-}
 
-#[cfg(test)]
-#[tokio::test]
-async fn mount_stability_rclone_reads_depth_one_listing() -> Result<()> {
-    use tokio::time::timeout;
-    let exe = std::env::var_os("FERRUM_TEST_RCLONE")
-        .context("Set the path to the approved rclone release")?;
-    let digest = Sha256::digest(std::fs::read(&exe)?);
-    ensure!(
-        storage::hex(&digest) == "a85e45ea173c71fba29698c784a2af6173a3baafc522e67b409c3de6c4ad80c7",
-        "rclone hash mismatch"
-    );
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let address = listener.local_addr()?;
-    let listing = Arc::new(vec![Arc::new(Entry {
-        name: "A & B.txt".into(),
-        size: 7,
-        sha256: [42; 32],
-        id: "dummy".into(),
-        parts: Vec::new(),
-    })]);
-    let server = tokio::spawn(async move {
-        loop {
-            let (tcp, _) = listener.accept().await?;
-            let listing = listing.clone();
-            tokio::spawn(async move {
-                let connection = http1::Builder::new().keep_alive(false).serve_connection(
-                    TokioIo::new(tcp),
-                    service_fn(|request: Request<Incoming>| {
-                        let listing = listing.clone();
-                        async move {
-                            let result = if request.uri().path().trim_end_matches('/') == "/fixture"
-                            {
-                                metadata(
-                                    request.method(),
-                                    request.headers(),
-                                    "fixture",
-                                    "",
-                                    &listing,
-                                )
-                                .err()
-                                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND))
-                            } else {
-                                empty(StatusCode::NOT_FOUND)
-                            };
-                            Ok::<_, Infallible>(result)
-                        }
-                    }),
-                );
-                let _ = timeout(Duration::from_secs(5), connection).await;
-            });
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rclone_rw_operations_over_loopback() -> Result<()> {
+        let Some(exe) = std::env::var_os("FERRUM_TEST_RCLONE") else {
+            return Ok(());
+        };
+        let root = std::env::current_dir()?.join("target-lld").join(format!(
+            "rclone-rw-{}",
+            storage::hex(&storage::random::<16>()?)
+        ));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
-        #[allow(unreachable_code)]
-        Ok::<_, std::io::Error>(())
-    });
-    let mut command = Command::new(exe);
-    let mut helper = command
-        .env_clear()
-        .env(
-            "SystemRoot",
-            std::env::var_os("SystemRoot").context("Windows SystemRoot missing")?,
-        )
-        .env("RCLONE_CONFIG_TEST_TYPE", "webdav")
-        .env(
-            "RCLONE_CONFIG_TEST_URL",
-            format!("http://{address}/fixture/"),
-        )
-        .args([
-            "lsf",
-            "test:",
+        let _cleanup = Cleanup(root.clone());
+        let vault_root = root.join("vault");
+        let work_dir = root.join("work");
+        std::fs::create_dir_all(&work_dir)?;
+
+        let drive = Arc::new(Mutex::new(Drive::new(vault_root)?));
+        let vfs = drive.lock().await.vfs.clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let fixture = drive.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let fixture = fixture.clone();
+                let vfs = vfs.clone();
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(
+                            TokioIo::new(tcp),
+                            service_fn(move |request| {
+                                let fixture = fixture.clone();
+                                let vfs = vfs.clone();
+                                async move {
+                                    Ok::<_, Infallible>(
+                                        response(
+                                            request,
+                                            fixture,
+                                            vfs,
+                                            "tok",
+                                            Transfers::default(),
+                                        )
+                                        .await,
+                                    )
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let run_rclone = |args: &[&str]| -> Result<String> {
+            let out = Command::new(&exe)
+                .env_clear()
+                .env(
+                    "SystemRoot",
+                    std::env::var_os("SystemRoot").context("SystemRoot missing")?,
+                )
+                .env("RCLONE_CONFIG_TEST_TYPE", "webdav")
+                .env("RCLONE_CONFIG_TEST_URL", format!("http://{address}/tok/"))
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "rclone {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+
+        let sample = work_dir.join("sample.txt");
+        let sample_bytes = b"FerrumDrive rclone WebDAV R/W roundtrip payload\n".repeat(1024);
+        std::fs::write(&sample, &sample_bytes)?;
+
+        run_rclone(&["mkdir", "test:Docs", "--config", "NUL"])?;
+        run_rclone(&[
+            "copyto",
+            &sample.to_string_lossy(),
+            "test:Docs/sample.txt",
             "--config",
             "NUL",
-            "--files-only",
-            "--contimeout",
-            "2s",
-            "--timeout",
-            "3s",
-            "--retries",
-            "1",
-            "--low-level-retries",
-            "1",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // Output is one filename. Poll the owned process with a deadline before reading its pipe.
-    let status = timeout(Duration::from_secs(7), async {
-        loop {
-            if let Some(status) = helper.try_wait()? {
-                return Ok::<_, std::io::Error>(status);
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    server.abort();
-    if status.is_err() {
-        let _ = helper.kill();
-    }
-    ensure!(
-        status??.success(),
-        "rclone failed to list the loopback fixture"
-    );
-    let mut stdout = String::new();
-    helper
-        .stdout
-        .take()
-        .context("rclone output was unavailable")?
-        .read_to_string(&mut stdout)?;
-    assert_eq!(stdout.trim(), "A & B.txt");
-    Ok(())
-}
+        ])?;
+        let listed = run_rclone(&["lsf", "test:Docs", "--config", "NUL"])?;
+        assert!(listed.contains("sample.txt"));
 
+        let fetched = work_dir.join("fetched.txt");
+        run_rclone(&[
+            "copyto",
+            "test:Docs/sample.txt",
+            &fetched.to_string_lossy(),
+            "--config",
+            "NUL",
+        ])?;
+        assert_eq!(std::fs::read(&fetched)?, sample_bytes);
+
+        run_rclone(&[
+            "moveto",
+            "test:Docs/sample.txt",
+            "test:Docs/renamed.txt",
+            "--config",
+            "NUL",
+        ])?;
+        let listed2 = run_rclone(&["lsf", "test:Docs", "--config", "NUL"])?;
+        assert!(listed2.contains("renamed.txt") && !listed2.contains("sample.txt"));
+
+        run_rclone(&["deletefile", "test:Docs/renamed.txt", "--config", "NUL"])?;
+        run_rclone(&["rmdir", "test:Docs", "--config", "NUL"])?;
+        let root_list = run_rclone(&["lsf", "test:", "--config", "NUL"])?;
+        assert!(root_list.trim().is_empty());
+
+        server.abort();
+        let _ = server.await;
+        Ok(())
+    }
+}

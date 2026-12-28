@@ -7,10 +7,11 @@ use chacha20poly1305::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
@@ -161,6 +162,13 @@ pub fn save<T: Serialize>(key: &Key, path: &Path, aad: &[u8], value: &T) -> Resu
     atomic(path, &seal(key, aad, &data)?, true)
 }
 
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Channel {
     pub id: i64,
@@ -173,17 +181,30 @@ pub struct Part {
     pub sha256: [u8; 32],
     pub message: Option<i32>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub size: u64,
     pub sha256: [u8; 32],
     pub id: String,
     pub parts: Vec<Part>,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub modified: u64,
+    #[serde(default)]
+    pub revision: u64,
 }
 impl Entry {
     pub fn complete(&self) -> bool {
         self.parts.iter().all(|part| part.message.is_some())
+    }
+    pub fn rel_path(&self) -> String {
+        if self.folder.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}/{}", self.folder, self.name)
+        }
     }
     fn aad(&self, index: usize) -> Vec<u8> {
         format!("FerrumDrive chunk v1/{}/{index}", self.id).into_bytes()
@@ -210,11 +231,37 @@ impl Entry {
 pub struct Catalog {
     pub channel: Option<Channel>,
     pub files: BTreeMap<String, Entry>,
+    #[serde(default)]
+    pub folders: BTreeSet<String>,
 }
 impl Catalog {
+    pub fn ensure_folder_chain(&mut self, folder: &str) -> Result<String> {
+        let normalized = normalize_folder(folder)?;
+        for ancestor in parent_folders(&normalized) {
+            if !self
+                .folders
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&ancestor))
+            {
+                self.folders.insert(ancestor);
+            }
+        }
+        Ok(normalized)
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut names = HashSet::new();
+        let mut folder_names = HashSet::new();
         let mut ids = HashSet::new();
+        for folder in &self.folders {
+            ensure!(!folder.is_empty(), "Folder path cannot be empty");
+            let normalized = normalize_folder(folder)?;
+            ensure!(normalized == *folder, "Unnormalized folder path");
+            ensure!(
+                folder_names.insert(folder.to_uppercase()),
+                "Duplicate folder"
+            );
+        }
         for (id, entry) in &self.files {
             ensure!(
                 id == &entry.id
@@ -224,9 +271,19 @@ impl Catalog {
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
                 "Invalid file identifier"
             );
-            check_name(&entry.name)?;
+            let normalized_folder = normalize_folder(&entry.folder)?;
             ensure!(
-                names.insert(entry.name.to_uppercase()),
+                normalized_folder == entry.folder,
+                "Unnormalized entry folder"
+            );
+            check_name(&entry.name)?;
+            let rel_upper = entry.rel_path().to_uppercase();
+            ensure!(
+                !folder_names.contains(&rel_upper),
+                "File path collides with a folder"
+            );
+            ensure!(
+                names.insert((entry.folder.to_uppercase(), entry.name.to_uppercase())),
                 "Duplicate filename"
             );
             ensure!(
@@ -256,6 +313,60 @@ impl Catalog {
         }
         Ok(())
     }
+}
+
+pub fn normalize_folder(raw: &str) -> Result<String> {
+    let cleaned = raw.replace('\\', "/");
+    let trimmed = cleaned.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut segments = Vec::new();
+    for seg in trimmed.split('/') {
+        ensure!(
+            !seg.is_empty() && seg != "." && seg != "..",
+            "Invalid folder path segment"
+        );
+        check_name(seg)?;
+        segments.push(seg);
+    }
+    Ok(segments.join("/"))
+}
+
+pub fn split_rel_path(raw: &str) -> Result<(String, String)> {
+    let cleaned = raw.replace('\\', "/");
+    let trimmed = cleaned.trim_start_matches('/');
+    ensure!(
+        !trimmed.is_empty() && !trimmed.ends_with('/'),
+        "Invalid file path"
+    );
+    match trimmed.rsplit_once('/') {
+        Some((folder, name)) => {
+            let folder = normalize_folder(folder)?;
+            check_name(name)?;
+            Ok((folder, name.to_owned()))
+        }
+        None => {
+            check_name(trimmed)?;
+            Ok((String::new(), trimmed.to_owned()))
+        }
+    }
+}
+
+pub fn parent_folders(folder: &str) -> Vec<String> {
+    if folder.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for seg in folder.split('/') {
+        if !cur.is_empty() {
+            cur.push('/');
+        }
+        cur.push_str(seg);
+        out.push(cur.clone());
+    }
+    out
 }
 pub fn check_name(name: &str) -> Result<()> {
     ensure!(
@@ -323,6 +434,9 @@ pub fn fingerprint(path: &Path) -> Result<Entry> {
         sha256: full.finalize().into(),
         id: hex(&random::<16>()?),
         parts,
+        folder: String::new(),
+        modified: unix_now(),
+        revision: 1,
     })
 }
 

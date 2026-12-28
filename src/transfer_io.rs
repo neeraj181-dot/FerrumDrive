@@ -68,6 +68,9 @@ impl Fingerprint {
                 sha256: [0; 32],
                 id: storage::hex(&storage::random::<16>()?),
                 parts: Vec::new(),
+                folder: String::new(),
+                modified: storage::unix_now(),
+                revision: 1,
             },
             hash: Sha256::new(),
         })
@@ -289,11 +292,10 @@ async fn upload(
     let (mut entry, key) = {
         let mut guard = job.run(async { Ok(drive.lock().await) }).await?;
         matching_channel(&guard, &channel)?;
-        let existing = guard
-            .catalog
-            .files
-            .values()
-            .find(|entry| entry.name.to_uppercase() == fingerprint.name.to_uppercase());
+        let existing = guard.catalog.files.values().find(|entry| {
+            entry.folder.eq_ignore_ascii_case(&fingerprint.folder)
+                && entry.name.eq_ignore_ascii_case(&fingerprint.name)
+        });
         if let Some(existing) = existing {
             ensure!(
                 existing.size == fingerprint.size && existing.sha256 == fingerprint.sha256,
@@ -344,9 +346,28 @@ async fn upload(
                     Ok(Arc::clone(guard.connected_session()?))
                 })
                 .await?;
-            let message = job
-                .run(remote.upload(&channel, &ciphertext, &format!("fd-{id}-{index}")))
-                .await?;
+            let mut remote_attempt = 0u32;
+            let message = loop {
+                match job
+                    .run(remote.upload(&channel, &ciphertext, &format!("fd-{id}-{index}")))
+                    .await
+                {
+                    Ok(msg) => break msg,
+                    Err(err) if remote_attempt < 3 && !job.cancelled() => {
+                        remote_attempt += 1;
+                        job.run(async {
+                            tokio::time::sleep(std::time::Duration::from_secs(
+                                1 << (remote_attempt - 1),
+                            ))
+                            .await;
+                            Ok(())
+                        })
+                        .await?;
+                        let _ = err;
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
             let mut guard = job.run(async { Ok(drive.lock().await) }).await?;
             matching_channel(&guard, &channel)?;
             entry.parts[index].message = Some(message);
@@ -461,9 +482,28 @@ pub async fn read_chunk(
     };
     let part = entry.parts.get(index).context("Unknown chunk")?;
     let message = part.message.context("This upload has not completed")?;
-    let ciphertext = job
-        .run(remote.download(channel, message, part.size as usize + 44))
-        .await?;
+    let mut attempt = 0u32;
+    let ciphertext = loop {
+        match job
+            .run(remote.download(channel, message, part.size as usize + 44))
+            .await
+        {
+            Ok(data) => break data,
+            Err(err) if attempt < 2 && !job.cancelled() => {
+                attempt += 1;
+                job.run(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * u64::from(attempt),
+                    ))
+                    .await;
+                    Ok(())
+                })
+                .await?;
+                let _ = err;
+            }
+            Err(err) => return Err(err),
+        }
+    };
     let verified = entry.decrypt(&key, index, &ciphertext)?;
     let guard = job.run(async { Ok(drive.lock().await) }).await?;
     matching_channel(&guard, channel)?;
