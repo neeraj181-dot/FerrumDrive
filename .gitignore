@@ -13,20 +13,29 @@
 !/tauri.conf.json
 !/README.md
 !/AUDIT.md
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/NOTICE
+!/THIRD_PARTY_NOTICES.md
+!/docs/
+!/docs/screenshots/
 !/LICENSE
-!/LICENCA.txt
 !/.gitignore
 
 # Vendor folder carries notices only.
 /vendor/*
 !/vendor/LICENSE-rclone.txt
 !/vendor/LICENSE-winfsp.txt
+!/vendor/tele2drive/
+!/vendor/tele2drive/LICENSE
+!/vendor/tele2drive/LICENCA.txt
 
 # Exclude runtime data, backups, build output, caches, and credentials anywhere.
 **/data/
 **/backup/
 **/tools/
 **/dist/
+**/release/
 **/target*/
 **/gen/
 **/cache/
@@ -72,3 +81,4 @@
 **/*.ico
 !/icons/icon.ico
 !/icons/icon.png
+!/docs/screenshots/*.png

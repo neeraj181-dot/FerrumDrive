@@ -16,6 +16,10 @@ FerrumDrive is a Rust and Tauri desktop application that lets you store, organiz
 - System tray, automatic startup and reconnection
 - File recovery and backup options
 
+![FerrumDrive mounted as T: in Windows File Explorer](docs/screenshots/ferrumdrive-explorer.png)
+
+*FerrumDrive (`T:`) appearing as a native Windows Explorer drive. The `1.00 PB` volume figure is a placeholder virtual capacity reported by the WebDAV mount; actual usable space and performance depend on your Telegram account, internet connection, and local encrypted cache.*
+
 ## Download
 
 Visit the [GitHub Releases page](https://github.com/neeraj181-dot/FerrumDrive/releases) to check for the latest Windows release.
@@ -130,7 +134,7 @@ FerrumDrive is an experimental tool, not a replacement for a reliable backup. Pe
 
 ## License
 
-FerrumDrive's independently authored code is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+FerrumDrive's independently authored code is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Credits
 

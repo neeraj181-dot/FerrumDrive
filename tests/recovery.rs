@@ -237,3 +237,31 @@ fn single_instance_prevents_duplicate_and_signals_primary() -> anyhow::Result<()
     assert!(restarted.is_some());
     Ok(())
 }
+
+#[cfg(all(windows, feature = "telegram"))]
+#[test]
+fn vault_initializes_on_non_d_local_drive() -> anyhow::Result<()> {
+    let temp_root = std::env::temp_dir().join(format!(
+        "ferrumdrive-portable-{}",
+        hex(&random::<8>()?)
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(temp_root.clone());
+    let vault_root = temp_root.join("vault-data");
+    {
+        let mut drive = ferrumdrive::drive::Drive::new(vault_root.clone())?;
+        drive.settings(ferrumdrive::drive::Settings {
+            letter: 'T',
+            cache_mib: 128,
+            ..Default::default()
+        })?;
+    }
+    let reopened = ferrumdrive::drive::Drive::new(vault_root)?;
+    assert_eq!(reopened.settings.cache_mib, 128);
+    Ok(())
+}

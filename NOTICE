@@ -1,0 +1,29 @@
+FerrumDrive
+Copyright 2026 Neeraj
+
+This product includes software independently authored and developed by Neeraj,
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Inspiration & Historical Provenance Notice:
+FerrumDrive is an independent Rust and Tauri implementation inspired by the
+Telegram-backed virtual drive workflow originally demonstrated by Xerife TeleDisco
+(Copyright 2026 Xerife Tech) and Tele2Drive (Copyright 2026 dimzfrantic).
+FerrumDrive does not include source code, UI code, or artwork from those projects.
+Their unmodified original license files are archived solely for historical
+provenance reference in:
+  - vendor/tele2drive/LICENCA.txt
+  - vendor/tele2drive/LICENSE
+
+Third-Party Components:
+FerrumDrive uses third-party open-source dependencies under their respective
+licenses (see THIRD_PARTY_NOTICES.md), including:
+  - Rust crate dependencies declared in Cargo.toml / Cargo.lock
+    (predominantly MIT, Apache-2.0, BSD, Unicode-3.0, Zlib, Unlicense, plus
+    five MPL-2.0 crates: cssparser, cssparser-macros, dtoa-short, option-ext,
+    and selectors)
+  - Tauri v2 (MIT OR Apache-2.0)
+  - rclone — MIT (vendor/LICENSE-rclone.txt; external approved executable)
+  - WinFsp — GPLv3 with FLOSS Exception (vendor/LICENSE-winfsp.txt; external
+    user-installed filesystem driver)
+  - Microsoft Edge WebView2 Loader & Runtime (Microsoft proprietary runtime
+    components)

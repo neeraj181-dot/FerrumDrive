@@ -29,7 +29,7 @@ use tauri::{
 use tokio::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
-const DEFAULT_ROOT: &str = r"D:\FerrumDrive\data";
+const LEGACY_ROOT: &str = r"D:\FerrumDrive\data";
 type Reply<T> = std::result::Result<T, String>;
 
 struct App {
@@ -723,25 +723,59 @@ fn spawn_supervisor(app_handle: tauri::AppHandle) {
     });
 }
 
-fn resolve_root() -> PathBuf {
-    if let Some(custom) = std::env::var_os("FERRUMDRIVE_DATA_DIR") {
+fn resolve_root_with(
+    env_override: Option<std::ffi::OsString>,
+    legacy_root: &Path,
+    local_app_data: Option<std::ffi::OsString>,
+    user_profile: Option<std::ffi::OsString>,
+    exe_dir: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(custom) = env_override.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(custom);
         if std::fs::create_dir_all(&p).is_ok()
-            && p.canonicalize().is_ok_and(|path| {
-                path.to_string_lossy()
-                    .to_ascii_uppercase()
-                    .starts_with(r"\\?\D:\")
-            })
+            && ferrumdrive::drive::validate_local_dir(&p).is_ok()
         {
             return p;
         }
     }
-    PathBuf::from(DEFAULT_ROOT)
+    if legacy_root.is_dir() {
+        return legacy_root.to_path_buf();
+    }
+    if let Some(local) = local_app_data.filter(|v| !v.is_empty()) {
+        return PathBuf::from(local).join("FerrumDrive").join("data");
+    }
+    if let Some(profile) = user_profile.filter(|v| !v.is_empty()) {
+        return PathBuf::from(profile)
+            .join("AppData")
+            .join("Local")
+            .join("FerrumDrive")
+            .join("data");
+    }
+    if let Some(dir) = exe_dir {
+        return dir.join("data");
+    }
+    legacy_root.to_path_buf()
+}
+
+fn resolve_root() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    resolve_root_with(
+        std::env::var_os("FERRUMDRIVE_DATA_DIR"),
+        Path::new(LEGACY_ROOT),
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("USERPROFILE"),
+        exe_dir,
+    )
 }
 
 fn main() {
     let start_in_tray = std::env::args().any(|arg| arg == "--tray" || arg == "--minimized");
     let root = resolve_root();
+    if std::fs::create_dir_all(&root).is_err() {
+        return;
+    }
     let instance = match windows::SingleInstance::acquire(&root, !start_in_tray) {
         Ok(Some(instance)) => Arc::new(instance),
         Ok(None) => return,
@@ -751,13 +785,9 @@ fn main() {
         .map(|drive| Arc::new(Mutex::new(drive)))
         .map_err(|err| format!("{err:#}"));
     let profile = root.join("webview");
-    // Fail closed rather than allowing WebView2 to choose a profile outside D:.
+    // Fail closed rather than allowing WebView2 to choose an unsafe or symlinked profile directory.
     if std::fs::create_dir_all(&profile).is_err()
-        || !profile.canonicalize().is_ok_and(|path| {
-            path.to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with(r"\\?\D:\")
-        })
+        || ferrumdrive::drive::validate_local_dir(&profile).is_err()
     {
         return;
     }
@@ -956,4 +986,62 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn resolve_root_prefers_env_then_existing_legacy_then_local_appdata() {
+        let base = std::env::temp_dir().join(format!(
+            "ferrumdrive-root-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let legacy = base.join("legacy_d_data");
+        let missing = base.join("missing_legacy");
+        let custom = base.join("custom_data");
+        std::fs::create_dir_all(&legacy).unwrap();
+
+        // 1. Explicit env override takes precedence when valid.
+        let picked = resolve_root_with(
+            Some(OsString::from(&custom)),
+            &legacy,
+            Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            None,
+            None,
+        );
+        assert_eq!(picked, custom);
+
+        // 2. Existing legacy D:\FerrumDrive\data directory is preserved when no override is set.
+        let picked = resolve_root_with(
+            None,
+            &legacy,
+            Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            None,
+            None,
+        );
+        assert_eq!(picked, legacy);
+
+        // 3. New users without legacy D:\FerrumDrive\data default to %LOCALAPPDATA%\FerrumDrive\data.
+        let picked = resolve_root_with(
+            None,
+            &missing,
+            Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            Some(OsString::from(r"C:\Users\Alice")),
+            None,
+        );
+        assert_eq!(
+            picked,
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("FerrumDrive")
+                .join("data")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

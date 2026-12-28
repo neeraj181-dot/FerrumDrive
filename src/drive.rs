@@ -147,6 +147,30 @@ fn published(catalog: &Catalog, old: &[Arc<Entry>]) -> Arc<Vec<Arc<Entry>>> {
     )
 }
 
+/// Verify that `path` exists as an ordinary directory on a local Windows drive
+/// (rejecting symlinks/junctions and UNC network paths).
+pub fn validate_local_dir(path: &Path) -> Result<PathBuf> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Application data requires ordinary directories (symlinks and junctions are not supported)"
+        );
+    }
+    let location = path.canonicalize()?;
+    let raw = location.to_string_lossy();
+    let bytes = raw.as_bytes();
+    let is_local_drive = bytes.starts_with(br"\\?\")
+        && bytes.get(4).is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.get(5) == Some(&b':')
+        && bytes.get(6) == Some(&b'\\');
+    ensure!(
+        is_local_drive,
+        "Vault data must stay on a local drive (network UNC paths are not supported)"
+    );
+    Ok(location)
+}
+
 pub struct Drive {
     pub directory: DirectoryView,
     pub vfs: VfsView,
@@ -173,18 +197,11 @@ impl Drive {
                 use std::os::windows::fs::MetadataExt;
                 ensure!(
                     meta.file_attributes() & 0x400 == 0,
-                    "Application data requires ordinary directories on D:"
+                    "Application data requires ordinary directories (symlinks and junctions are not supported)"
                 );
             }
         }
-        let location = root.canonicalize()?;
-        ensure!(
-            location
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with(r"\\?\D:\"),
-            "Vault data must stay on D:"
-        );
+        let _location = validate_local_dir(&root)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
